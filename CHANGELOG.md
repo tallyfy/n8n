@@ -49,6 +49,11 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 
 ## [Unreleased]
 
+### Changed
+- Guest > Delete, Disable and Enable now say that only an administrator can use them. Disable and
+  Enable already needed one; Delete needs one once the Tallyfy API change in tallyfy/api-v2#12786
+  reaches production. Anyone else gets 403 `Forbidden.` from the API.
+
 ## [1.4.2] - 2026-11-19
 
 ### Changed
