@@ -849,19 +849,19 @@ export class Tallyfy implements INodeType {
 					{
 						name: 'Delete',
 						value: 'delete',
-						description: 'Delete a guest',
+						description: 'Delete a guest. Only an administrator can do this.',
 						action: 'Delete a guest',
 					},
 					{
 						name: 'Disable',
 						value: 'disable',
-						description: 'Disable a guest (blocks org access)',
+						description: 'Disable a guest (blocks org access). Only an administrator can do this.',
 						action: 'Disable a guest',
 					},
 					{
 						name: 'Enable',
 						value: 'enable',
-						description: 'Re-enable a disabled guest',
+						description: 'Re-enable a disabled guest. Only an administrator can do this.',
 						action: 'Enable a guest',
 					},
 					{
