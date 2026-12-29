@@ -16,6 +16,20 @@ const d = LIVE ? describe : describe.skip;
 
 jest.setTimeout(120_000);
 
+/** The rows that a query route gives, with one column beside the id, and how many there are. */
+async function rowsOf(list: string, column: string, more: IDataObject = {}): Promise<{ data: IDataObject[]; total: number }> {
+	const found = await rawApi('POST', `/organizations/${TEST_ORG}/${list}/query`, {
+		v: 1, columns: [column], count: 'exact', page_size: 100, ...more,
+	});
+	return { data: data<IDataObject[]>(found) as IDataObject[], total: Number((found.meta as IDataObject).count) };
+}
+
+/** The tasks of a process. */
+async function tasksOf(runId: string): Promise<IDataObject[]> {
+	const run = data(await rawApi('GET', `/organizations/${TEST_ORG}/runs/${runId}`, undefined, { with: 'tasks' })) as IDataObject;
+	return (run.tasks as IDataObject).data as IDataObject[];
+}
+
 /** Create a template step (the node has no step operation) so form-field / run-task tests have one. */
 async function createStep(blueprintId: string, title: string): Promise<string> {
 	const step = await rawApi('POST', `/organizations/${TEST_ORG}/checklists/${blueprintId}/steps`, {
@@ -39,54 +53,39 @@ d('Tallyfy live API', () => {
 	// Backstop sweeper: remove any leftover mwtest-n8n-* artifacts even if a test threw mid-way.
 	afterAll(async () => {
 		const sweep = async (
-			listPath: string,
-			del: (item: IDataObject) => Promise<unknown>,
-			qs: IDataObject = { q: PREFIX, per_page: 100 },
+			find: () => Promise<IDataObject[]>,
+			nameOf: (item: IDataObject) => unknown,
+			pathOf: (item: IDataObject) => string,
 		) => {
 			try {
-				const resp = await rawApi('GET', listPath, undefined, qs);
-				const items = (data<IDataObject[]>(resp) as IDataObject[]) || [];
-				for (const item of Array.isArray(items) ? items : []) {
-					const title = String(item.title || item.name || item.email || '');
-					if (title.startsWith(PREFIX)) {
-						await del(item).catch(() => undefined);
-					}
+				for (const item of await find()) {
+					if (!String(nameOf(item)).startsWith(PREFIX)) continue;
+					await rawApi('DELETE', `/organizations/${TEST_ORG}/${pathOf(item)}`).catch(() => undefined);
 				}
 			} catch {
 				/* best-effort */
 			}
 		};
-		// Runs (archive any leftover active/problem run so a mid-test failure self-cleans).
-		for (const status of ['active', 'problem']) {
+		// Processes first (a leftover one is archived), then one-off tasks, blueprints and the rest.
+		const lists: Array<[list: string, column: string]> = [
+			['runs', 'name'], ['tasks', 'title'], ['checklists', 'title'], ['tags', 'title'], ['groups', 'name'], ['guests', 'email'],
+		];
+		for (const [list, column] of lists) {
+			const filter = { column, operator: 'contains', value: PREFIX };
 			await sweep(
-				`/organizations/${TEST_ORG}/runs`,
-				(i) => rawApi('DELETE', `/organizations/${TEST_ORG}/runs/${i.id}`),
-				{ q: PREFIX, status, per_page: 100 },
+				async () => (await rowsOf(list, column, { filter })).data,
+				(item) => item[column],
+				(item) => `${list}/${list === 'guests' ? item.email : item.id}`,
 			);
 		}
-		// Orphaned one-off / step tasks.
-		await sweep(`/organizations/${TEST_ORG}/tasks`, (i) =>
-			rawApi('DELETE', `/organizations/${TEST_ORG}/tasks/${i.id}`),
-		);
-		await sweep(`/organizations/${TEST_ORG}/checklists`, (i) =>
-			rawApi('DELETE', `/organizations/${TEST_ORG}/checklists/${i.id}`),
-		);
-		await sweep(`/organizations/${TEST_ORG}/tags`, (i) =>
-			rawApi('DELETE', `/organizations/${TEST_ORG}/tags/${i.id}`),
-		);
-		await sweep(`/organizations/${TEST_ORG}/groups`, (i) =>
-			rawApi('DELETE', `/organizations/${TEST_ORG}/groups/${i.id}`),
-		);
-		await sweep(
-			`/organizations/${TEST_ORG}/guests`,
-			(i) => rawApi('DELETE', `/organizations/${TEST_ORG}/guests/${i.email}`),
-			{ per_page: 100 },
-		);
 		// Scheduled jobs (#53). GET recurring-jobs reads no search term, so list this user's own.
 		await sweep(
-			`/organizations/${TEST_ORG}/recurring-jobs`,
-			(i) => rawApi('DELETE', `/organizations/${TEST_ORG}/recurring-jobs/${i.id}`),
-			{ created_by: 'me', per_page: 100 },
+			async () =>
+				data<IDataObject[]>(
+					await rawApi('GET', `/organizations/${TEST_ORG}/recurring-jobs`, undefined, { created_by: 'me', per_page: 100 }),
+				) as IDataObject[],
+			(job) => job.name || job.title,
+			(job) => `recurring-jobs/${job.id}`,
 		);
 	});
 
@@ -141,17 +140,16 @@ d('Tallyfy live API', () => {
 			).rejects.toThrow();
 		});
 
-		// #55: the API reads per_page, not limit, and never sends has_more_pages, so Return All
-		// used to stop at the default page of 10. It must now return every blueprint the API counts.
+		// #55: Return All must return every blueprint the API counts, each one once.
 		it('returns every blueprint for Return All, and a Limit above 10 is honoured', async () => {
-			const counted = await rawApi('GET', `/organizations/${TEST_ORG}/checklists`, undefined, { per_page: 1 });
-			const total = Number(((counted.meta as IDataObject).pagination as IDataObject).total);
-			// Over 10, or the old one-page loop would pass this too (22 on 2026-10-23).
+			const { total } = await rowsOf('checklists', 'title');
+			// Over 10, or a node that stops at a default page would pass this too (22 on 2026-10-23).
 			expect(total).toBeGreaterThan(10);
 
 			const all = await runLive({ resource: 'blueprint', operation: 'getAll', returnAll: true, filters: {} });
 			expect(all.out.length).toBe(total);
-			expect(all.captured[0].options.qs).toMatchObject({ per_page: 100, page: 1 });
+			expect(new Set(all.out.map((item) => (item.json as IDataObject).id)).size).toBe(total);
+			expect(all.captured[0].options.body).toMatchObject({ page_size: 100 });
 
 			const limited = await runLive({
 				resource: 'blueprint',
@@ -162,10 +160,9 @@ d('Tallyfy live API', () => {
 			});
 			const rows = ((limited.out[0].json as IDataObject).data as IDataObject[]) || [];
 			expect(rows.length).toBe(Math.min(12, total));
-		});
+		}, 600_000); // 5 reads a second after the first 100, so a large organization takes minutes
 
-		// tallyfy/work-queue#4260: List Steps made one request with no per_page, so the API's
-		// default page of 10 cut a longer template short. It must return all 12 of 12, in order.
+		// List Steps once gave the first 10 steps only. It must return all 12 of 12, in order.
 		it('List Steps returns every step of a 12 step template, in order', async () => {
 			const created = await rawApi('POST', `/organizations/${TEST_ORG}/checklists`, {
 				title: uniq('steps'),
@@ -181,15 +178,11 @@ d('Tallyfy live API', () => {
 						position: i,
 					});
 				}
-				// Control: one request with no per_page still stops at 10, so this test can fail.
-				const onePage = await rawApi('GET', `/organizations/${TEST_ORG}/checklists/${bpId}/steps`);
-				expect((data<IDataObject[]>(onePage) as IDataObject[]).length).toBe(10);
-
 				const res = await runLive({ resource: 'blueprint', operation: 'listSteps', blueprintId: bpId });
 				expect(res.out).toHaveLength(1);
 				const steps = (res.out[0].json as IDataObject).data as IDataObject[];
 				expect(steps.map((s) => s.position)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-				expect(res.captured[0].options.qs).toMatchObject({ per_page: 100, page: 1 });
+				expect(res.captured).toHaveLength(1);
 			} finally {
 				await rawApi('DELETE', `/organizations/${TEST_ORG}/checklists/${bpId}`).catch(() => undefined);
 			}
@@ -203,9 +196,9 @@ d('Tallyfy live API', () => {
 				filters: {},
 				limit: 3,
 			});
-			expect(res.captured[0].options.method).toBe('GET');
-			expect(res.captured[0].options.qs).toMatchObject({ limit: 3 });
-			expect(Array.isArray(res.out)).toBe(true);
+			expect(String(res.captured[0].options.url)).toContain(`/organizations/${TEST_ORG}/checklists/query`);
+			expect(res.captured[0].options.body).toMatchObject({ page_size: 3 });
+			expect(res.out).toHaveLength(1);
 		});
 	});
 
@@ -262,19 +255,33 @@ d('Tallyfy live API', () => {
 			});
 			expect(archived.captured[0].options.method).toBe('DELETE');
 		});
+	});
 
-		it('forwards status=issue on process getAll (issue #1: request path already supports it)', async () => {
-			// The API folds `issue` runs into the `problem` filter; the only gap in #1 is the UI
-			// preset. This proves the node forwards the value and the API accepts it (HTTP 200).
-			const res = await runLive({
-				resource: 'process',
-				operation: 'getAll',
-				returnAll: false,
-				filters: { status: 'issue' },
-				limit: 2,
-			});
-			expect(res.captured[0].options.qs).toMatchObject({ status: 'issue', limit: 2 });
-			expect(Array.isArray(res.out)).toBe(true);
+	// tallyfy/n8n#63: a status that the API does not know was ignored, so the list came back whole.
+	// Each list must count fewer with Completed than without it, and refuse a made-up status.
+	describe('Status filter (#63)', () => {
+		const totalOf = async (params: IDataObject, filters: IDataObject): Promise<number> => {
+			const res = await runLive({ operation: 'getAll', returnAll: false, limit: 1, ...params, filters });
+			const meta = (res.out[0].json as IDataObject).meta as IDataObject;
+			return Number((meta.pagination as IDataObject).total);
+		};
+
+		it.each(['process', 'task', 'blueprint'])('Completed gives a part of the %s list', async (resource) => {
+			const every = await totalOf({ resource }, {});
+			const completed = await totalOf({ resource }, { status: 'completed' });
+			expect(completed).toBeGreaterThan(0);
+			expect(completed).toBeLessThan(every);
+			await expect(totalOf({ resource }, { status: 'no-such-status' })).rejects.toThrow(/have no status/);
+		});
+
+		it('Completed gives a part of the tasks of the connected user', async () => {
+			const mine = { resource: 'task', operation: 'getMyTasks' };
+			const every = await totalOf(mine, {});
+			const active = await totalOf(mine, { status: 'active' });
+			const completed = await totalOf(mine, { status: 'completed' });
+			expect(completed).toBeLessThan(every);
+			expect(active + completed).toBeLessThanOrEqual(every);
+			await expect(totalOf(mine, { status: 'no-such-status' })).rejects.toThrow(/have no status/);
 		});
 	});
 
@@ -488,8 +495,7 @@ d('Tallyfy live API', () => {
 				name: uniq('cmt-run'),
 			});
 			runId = (data(run) as IDataObject).id as string;
-			const tasks = await rawApi('GET', `/organizations/${TEST_ORG}/runs/${runId}/tasks`);
-			taskId = (data<IDataObject[]>(tasks) as IDataObject[])[0].id as string;
+			taskId = (await tasksOf(runId))[0].id as string;
 		});
 
 		afterAll(async () => {
@@ -646,9 +652,7 @@ d('Tallyfy live API', () => {
 			// Assign the sole task to self so the failure is the field-value precondition, not authz
 			// (issue #9 reproduces "even after the task is assigned").
 			const creds = loadCreds();
-			const tasks = data<IDataObject[]>(
-				await rawApi('GET', `/organizations/${TEST_ORG}/runs/${runId}/tasks`),
-			) as IDataObject[];
+			const tasks = await tasksOf(runId);
 			if (tasks[0]) {
 				await rawApi('PUT', `/organizations/${TEST_ORG}/runs/${runId}/tasks/${tasks[0].id}`, {
 					owners: { users: [Number(creds.userId)], guests: [], groups: [] },
@@ -906,7 +910,8 @@ d('Tallyfy live API', () => {
 					operation: 'findBlueprintId',
 					searchTerm: title,
 				});
-				expect(res.captured[0].options.qs).toMatchObject({ q: title, per_page: 10 });
+				expect(res.captured).toHaveLength(1);
+				expect(res.captured[0].options.body).toMatchObject({ page_size: 10 });
 				const hit = res.out.map((o) => o.json as IDataObject).find((r) => r.id === bpId);
 				expect(hit).toBeTruthy();
 				expect(hit!.type).toBe('Blueprint');

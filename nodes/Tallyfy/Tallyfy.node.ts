@@ -10,6 +10,21 @@ import type {
 	JsonObject,
 } from 'n8n-workflow';
 
+import { httpStatusOf } from '../shared/http';
+import {
+	BLUEPRINTS,
+	GROUPS,
+	GUESTS,
+	MEMBERS,
+	PROCESSES,
+	TAGS,
+	TASKS,
+	TallyfyLists,
+	statusIn,
+	tasksOfGuest,
+} from '../shared/TallyfyLists';
+import type { List, ListFilters } from '../shared/TallyfyLists';
+
 /**
  * Weekdays as api-v2 numbers them in a schedule: 1 is Monday and 7 is Sunday, in both
  * `day_of_week` (api-v2 production) and `days_of_week` (api-v2#8974). Kept in week order
@@ -24,6 +39,12 @@ const WEEKDAY_OPTIONS: INodePropertyOptions[] = [
 	{ name: 'Saturday', value: 6 },
 	{ name: 'Sunday', value: 7 },
 ];
+
+/** The tasks of one member, which take a Status under names of their own. */
+const MEMBER_TASKS = {
+	name: "A member's tasks",
+	statuses: { active: 'active', completed: 'complete', issue: 'has_problem' },
+};
 
 /** The api-v2 `job_key` behind each Job Type option (GET recurring-job-types). */
 const SCHEDULED_JOB_KEYS: Record<string, string> = {
@@ -59,18 +80,6 @@ const SCHEDULE_KEYS = [
  */
 export function scheduledJobNotFoundMessage(jobId: string): string {
 	return `Scheduled job ${jobId} was not found. Either it does not exist in this organization, or the connected user may not manage it: a member sees only the jobs they created and the launch jobs for blueprints they may launch, and an admin sees every job.`;
-}
-
-/** The HTTP status an error carries, wherever the wrapper put it, or undefined. */
-function httpStatusOf(error: unknown): number | undefined {
-	if (typeof error !== 'object' || error === null) return undefined;
-	const err = error as Record<string, unknown>;
-	const response = err.response as Record<string, unknown> | undefined;
-	for (const candidate of [err.httpCode, err.statusCode, err.status, response?.status, response?.statusCode]) {
-		const status = Number(candidate);
-		if (Number.isInteger(status) && status >= 100 && status <= 599) return status;
-	}
-	return undefined;
 }
 
 /**
@@ -3672,41 +3681,54 @@ export class Tallyfy implements INodeType {
 						displayName: 'Status',
 						name: 'status',
 						type: 'options',
+						displayOptions: {
+							// These lists have no status.
+							hide: {
+								'/resource': ['group', 'guest', 'tag', 'user'],
+							},
+						},
 						options: [
 							{
 								name: 'Active',
 								value: 'active',
+								description: 'Processes that are running, tasks to do, and blueprints that are not archived',
 							},
 							{
 								name: 'Archived',
 								value: 'archived',
+								description: 'Processes, tasks and blueprints that are archived',
 							},
 							{
 								name: 'Completed',
 								value: 'completed',
+								description: 'Processes and tasks that are complete, and blueprints that are marked as completed',
 							},
 							{
 								name: 'Draft',
 								value: 'draft',
+								description: 'Blueprints that are not marked as completed yet',
 							},
 							{
-								// Process (run) status for a process blocked by an open process-level
-								// issue (api-v2#5110 / PR #9466). The server folds `issue` runs into the
-								// `problem` filter. Accepted (HTTP 200) by the other resource list
-								// endpoints too, so it is harmless on this shared filter. See tallyfy/n8n#1.
 								name: 'Issue',
 								value: 'issue',
+								description: 'Processes that an issue blocks, and tasks with an open issue',
 							},
 						],
 						default: 'active',
-						description: 'Filter by status. Note: "Issue" applies to processes (runs) blocked by an open process-level issue.',
+						description: 'Give only items with this status. If the list has no such status, the node stops with an error.',
 					},
 					{
 						displayName: 'Tags',
 						name: 'tag',
 						type: 'string',
+						displayOptions: {
+							// These lists have no tags to filter by.
+							hide: {
+								'/resource': ['group', 'guest', 'tag', 'user'],
+							},
+						},
 						default: '',
-						description: 'Filter by tags (comma-separated)',
+						description: 'Names or IDs of tags, separated by commas. A process needs all of them. A blueprint needs one of them. A task is found by one tag that has every name in it.',
 					},
 					{
 						displayName: 'Sort By',
@@ -3944,6 +3966,20 @@ export class Tallyfy implements INodeType {
 			)) as IDataObject;
 		};
 
+		const lists = new TallyfyLists(
+			this.getNode(),
+			async (reqMethod, path, reqBody, reqQs) =>
+				await doRequest(reqMethod, `/organizations/${organizationId}${path}`, reqBody, reqQs),
+		);
+
+		// A Get Many: every item with Return All, else one item with `data` and `meta`.
+		const getMany = async (list: List, itemIndex: number): Promise<IDataObject | IDataObject[]> => {
+			const filters = this.getNodeParameter('filters', itemIndex, {}) as ListFilters;
+			return this.getNodeParameter('returnAll', itemIndex)
+				? await lists.all(list, filters)
+				: await lists.first(list, this.getNodeParameter('limit', itemIndex) as number, filters);
+		};
+
 		// Kick-off (prerun) values for a launch: resolve each entry against the template's kickoff
 		// fields and encode per type into a `prerun` object keyed by the field id (the key the API
 		// resolves - alias/timeline_id do NOT resolve and launch would silently 201 with no values
@@ -3996,20 +4032,8 @@ export class Tallyfy implements INodeType {
 				// Blueprint operations
 				if (resource === 'blueprint') {
 					if (operation === 'getAll') {
-						endpoint = `/organizations/${organizationId}/checklists`;
-						method = 'GET';
-						
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
-						
-						if (filters.q) qs.q = filters.q;
-						if (filters.status) qs.status = filters.status;
-						if (filters.tag) qs.tag = filters.tag;
-						if (filters.sort) qs.sort = filters.sort;
-						
-						if (!returnAll) {
-							qs.limit = this.getNodeParameter('limit', i);
-						}
+						responseData = await getMany(BLUEPRINTS, i);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'get') {
@@ -4063,8 +4087,8 @@ export class Tallyfy implements INodeType {
 
 					if (operation === 'listSteps') {
 						const blueprintId = this.getNodeParameter('blueprintId', i) as string;
-						endpoint = `/organizations/${organizationId}/checklists/${blueprintId}/steps`;
-						method = 'GET';
+						responseData = await lists.stepsOfBlueprint(blueprintId);
+						skipGenericRequest = true;
 					}
 				}
 
@@ -4089,20 +4113,8 @@ export class Tallyfy implements INodeType {
 					}
 					
 					if (operation === 'getAll') {
-						endpoint = `/organizations/${organizationId}/runs`;
-						method = 'GET';
-						
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
-						
-						if (filters.q) qs.q = filters.q;
-						if (filters.status) qs.status = filters.status;
-						if (filters.tag) qs.tag = filters.tag;
-						if (filters.sort) qs.sort = filters.sort;
-						
-						if (!returnAll) {
-							qs.limit = this.getNodeParameter('limit', i);
-						}
+						responseData = await getMany(PROCESSES, i);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'get') {
@@ -4128,8 +4140,8 @@ export class Tallyfy implements INodeType {
 					
 					if (operation === 'getTasks') {
 						const processId = this.getNodeParameter('processId', i) as string;
-						endpoint = `/organizations/${organizationId}/runs/${processId}/tasks`;
-						method = 'GET';
+						responseData = await lists.tasksOfProcess(processId);
+						skipGenericRequest = true;
 					}
 
 					if (operation === 'reactivate') {
@@ -4241,20 +4253,8 @@ export class Tallyfy implements INodeType {
 					}
 					
 					if (operation === 'getAll') {
-						endpoint = `/organizations/${organizationId}/tasks`;
-						method = 'GET';
-						
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
-						
-						if (filters.q) qs.q = filters.q;
-						if (filters.status) qs.status = filters.status;
-						if (filters.tag) qs.tag = filters.tag;
-						if (filters.sort) qs.sort = filters.sort;
-						
-						if (!returnAll) {
-							qs.limit = this.getNodeParameter('limit', i);
-						}
+						responseData = await getMany(TASKS, i);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'get') {
@@ -4276,13 +4276,14 @@ export class Tallyfy implements INodeType {
 					}
 
 					if (operation === 'getMyTasks') {
+						// This list and the next one have no query route yet.
 						endpoint = `/organizations/${organizationId}/me/tasks`;
 						method = 'GET';
 
 						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
+						const filters = this.getNodeParameter('filters', i) as ListFilters;
 						if (filters.q) qs.q = filters.q;
-						if (filters.status) qs.status = filters.status;
+						if (filters.status) qs.status = statusIn(MEMBER_TASKS, filters.status);
 						if (filters.sort) qs.sort = filters.sort;
 						if (!returnAll) qs.limit = this.getNodeParameter('limit', i);
 					}
@@ -4293,22 +4294,16 @@ export class Tallyfy implements INodeType {
 						method = 'GET';
 
 						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
-						if (filters.status) qs.status = filters.status;
+						const filters = this.getNodeParameter('filters', i) as ListFilters;
+						if (filters.status) qs.status = statusIn(MEMBER_TASKS, filters.status);
 						if (filters.sort) qs.sort = filters.sort;
 						if (!returnAll) qs.limit = this.getNodeParameter('limit', i);
 					}
 
 					if (operation === 'getGuestTasks') {
 						const guestId = this.getNodeParameter('guestId', i) as string;
-						endpoint = `/organizations/${organizationId}/guests/${guestId}/tasks`;
-						method = 'GET';
-
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
-						if (filters.status) qs.status = filters.status;
-						if (filters.sort) qs.sort = filters.sort;
-						if (!returnAll) qs.limit = this.getNodeParameter('limit', i);
+						responseData = await getMany(tasksOfGuest(guestId), i);
+						skipGenericRequest = true;
 					}
 
 					if (operation === 'reopen') {
@@ -4667,6 +4662,8 @@ export class Tallyfy implements INodeType {
 					}
 					
 					if (operation === 'getAll') {
+						// A query row has no column for some fields of a member, such as the date format,
+						// and only an administrator may read every member by id. So this one is a GET.
 						endpoint = `/organizations/${organizationId}/users`;
 						method = 'GET';
 						
@@ -4743,18 +4740,8 @@ export class Tallyfy implements INodeType {
 					}
 					
 					if (operation === 'getAll') {
-						endpoint = `/organizations/${organizationId}/guests`;
-						method = 'GET';
-						
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
-						
-						if (filters.q) qs.q = filters.q;
-						if (filters.sort) qs.sort = filters.sort;
-						
-						if (!returnAll) {
-							qs.limit = this.getNodeParameter('limit', i);
-						}
+						responseData = await getMany(GUESTS, i);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'get') {
@@ -4820,13 +4807,8 @@ export class Tallyfy implements INodeType {
 					}
 					
 					if (operation === 'getAll') {
-						endpoint = `/organizations/${organizationId}/groups`;
-						method = 'GET';
-						
-						const returnAll = this.getNodeParameter('returnAll', i);
-						if (!returnAll) {
-							qs.limit = this.getNodeParameter('limit', i);
-						}
+						responseData = await getMany(GROUPS, i);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'get') {
@@ -4884,24 +4866,18 @@ export class Tallyfy implements INodeType {
 					const searchTerm = this.getNodeParameter('searchTerm', i) as string;
 					
 					if (operation === 'findProcessId') {
-						endpoint = `/organizations/${organizationId}/runs`;
-						method = 'GET';
-						qs.q = searchTerm;
-						qs.per_page = 10;
+						responseData = await lists.findByName(PROCESSES, searchTerm);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'findTaskId') {
-						endpoint = `/organizations/${organizationId}/tasks`;
-						method = 'GET';
-						qs.q = searchTerm;
-						qs.per_page = 10;
+						responseData = await lists.findByName(TASKS, searchTerm);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'findBlueprintId') {
-						endpoint = `/organizations/${organizationId}/checklists`;
-						method = 'GET';
-						qs.q = searchTerm;
-						qs.per_page = 10;
+						responseData = await lists.findByName(BLUEPRINTS, searchTerm);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'findFormFieldId') {
@@ -4917,32 +4893,21 @@ export class Tallyfy implements INodeType {
 					}
 					
 					if (operation === 'findUserId') {
-						endpoint = `/organizations/${organizationId}/users`;
-						method = 'GET';
-						qs.q = searchTerm;
-						qs.per_page = 10;
+						responseData = await lists.findByName(MEMBERS, searchTerm);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'findGroupId') {
-						endpoint = `/organizations/${organizationId}/groups`;
-						method = 'GET';
-						qs.q = searchTerm;
-						qs.per_page = 10;
+						responseData = await lists.findByName(GROUPS, searchTerm);
+						skipGenericRequest = true;
 					}
 				}
 
 				// Tag operations
 				if (resource === 'tag') {
 					if (operation === 'getAll') {
-						endpoint = `/organizations/${organizationId}/tags`;
-						method = 'GET';
-
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
-						if (filters.q) qs.q = filters.q;
-						if (filters.status) qs.status = filters.status;
-						if (filters.sort) qs.sort = filters.sort;
-						if (!returnAll) qs.limit = this.getNodeParameter('limit', i);
+						responseData = await getMany(TAGS, i);
+						skipGenericRequest = true;
 					}
 
 					if (operation === 'create') {
@@ -5332,18 +5297,18 @@ export class Tallyfy implements INodeType {
 					body: Object.keys(body).length ? body : undefined,
 				};
 
-				// Every Tallyfy list takes its page size from per_page and ignores limit (measured on
-				// staging, #55), so a Limit travels as per_page as well. limit stays in the query as
-				// it always was.
+				// The lists that are read here take their page size from per_page and ignore limit
+				// (#55), so a Limit travels as per_page as well. limit stays in the query as it always
+				// was. The other lists are read by TallyfyLists.
 				if (qs.limit !== undefined && qs.per_page === undefined) {
 					qs.per_page = qs.limit;
 				}
 
 				// returnAll walks every page in the loop below, so it must NOT also
 				// fire the base request here (that previously double-fetched page 1). See #5.
-				// The three task lists offer Return All too, and used to return one page for it (#55).
+				// The task lists offer Return All too, and used to return one page for it (#55).
 				if (
-					['getAll', 'getMyTasks', 'getUserTasks', 'getGuestTasks'].includes(operation as string) &&
+					['getAll', 'getMyTasks', 'getUserTasks'].includes(operation as string) &&
 					this.getNodeParameter('returnAll', i)
 				) {
 					const allItems: IDataObject[] = [];
@@ -5374,30 +5339,6 @@ export class Tallyfy implements INodeType {
 						page++;
 					}
 					responseData = allItems;
-				} else if (resource === 'blueprint' && operation === 'listSteps') {
-					// The steps route pages at 10 by default and at most 100, so one request
-					// returned only a template's first 10 steps (tallyfy/work-queue#4260). Ask for
-					// 100 a page and follow meta.pagination.total_pages to the last page, keeping
-					// the API's order. Page by number: meta.pagination.links.next names an internal
-					// host and drops per_page. The output keeps its one-item shape, { data, meta },
-					// so existing expressions such as $json.data still work: data holds every step
-					// and meta is the last page's, so its total matches.
-					const allSteps: IDataObject[] = [];
-					let lastPage: IDataObject = {};
-					for (let page = 1; ; page++) {
-						options.qs = { ...qs, per_page: 100, page };
-						lastPage = (await this.helpers.httpRequestWithAuthentication.call(
-							this,
-							'tallyfyApi',
-							options,
-						)) as IDataObject;
-						const rows = Array.isArray(lastPage?.data) ? (lastPage.data as IDataObject[]) : [];
-						allSteps.push(...rows);
-						const pagination = ((lastPage?.meta as IDataObject)?.pagination ?? {}) as IDataObject;
-						const totalPages = Number(pagination.total_pages);
-						if (rows.length === 0 || !Number.isFinite(totalPages) || page >= totalPages) break;
-					}
-					responseData = { ...lastPage, data: allSteps };
 				} else {
 					responseData = await this.helpers.httpRequestWithAuthentication.call(
 						this,

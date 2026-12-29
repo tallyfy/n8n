@@ -12,6 +12,12 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
+import { PROCESSES, TASKS, TallyfyLists, statusIn } from '../shared/TallyfyLists';
+import type { List, SendRequest } from '../shared/TallyfyLists';
+
+/** The processes that were launched from one blueprint. */
+const launchedFrom = (blueprintId: string) => ({ column: 'template', operator: 'eq', value: blueprintId });
+
 // Cap the number of ids we remember per event so workflow static data stays small.
 const SEEN_CAP = 5000;
 
@@ -582,14 +588,15 @@ export class TallyfyTrigger implements INodeType {
 		const staticData = this.getWorkflowStaticData('node') as IDataObject;
 		const isManual = this.getMode() === 'manual';
 
-		const request = async (endpoint: string, qs: IDataObject): Promise<IDataObject> => {
+		const request: SendRequest = async (method, path, body, qs) => {
 			const options: IHttpRequestOptions = {
-				method: 'GET',
-				url: `${baseUrl}${endpoint}`,
+				method,
+				url: `${baseUrl}/organizations/${organizationId}${path}`,
 				headers: {
 					'Accept': 'application/json',
 				},
 				qs,
+				body,
 			};
 			return (await this.helpers.httpRequestWithAuthentication.call(
 				this,
@@ -598,69 +605,46 @@ export class TallyfyTrigger implements INodeType {
 			)) as IDataObject;
 		};
 
+		const lists = new TallyfyLists(this.getNode(), request);
+
 		let items: IDataObject[] = [];
 		let dedupScope = '';
+		let commentsOf: string | undefined; // the process or the blueprint
+		// A process or a task comes as a row with its id and this date. The whole of it is read by its
+		// id, and only when the trigger starts for it.
+		let source: { list: List; dateColumn: string } | undefined;
 
 		if (event === 'processLaunched') {
-			// Poll newest-first; sort=-created_at is honored by the API.
 			const checklistId = this.getNodeParameter('checklistId', '') as string;
-			const qs: IDataObject = { sort: '-created_at', per_page: limit };
-			if (checklistId) qs.checklist_id = checklistId;
-			const resp = await request(`/organizations/${organizationId}/runs`, qs);
-			items = (resp.data as IDataObject[]) || [];
+			source = { list: PROCESSES, dateColumn: 'started_at' };
+			items = await lists.newest(PROCESSES, 'started_at', limit, checklistId ? launchedFrom(checklistId) : undefined);
 			dedupScope = `runs_${checklistId || 'all'}`;
 		} else if (event === 'taskCompleted') {
-			// api-v2 filters tasks by a status scope name, and the scope for finished tasks is
-			// `complete`. It ignores a name it does not know, so `completed`, sent until 1.4.1, returned
-			// unfinished tasks too, whose ids were then marked seen before they were ever completed.
-			// Without a sort the API pages by id, so the newest completions were rarely on the page;
-			// `completed_newest` orders by completed_at, newest first (#61).
-			const resp = await request(`/organizations/${organizationId}/tasks`, {
-				status: 'complete',
-				sort: 'completed_newest',
-				per_page: limit,
-			});
-			items = (resp.data as IDataObject[]) || [];
-			items.sort((a, b) =>
-				String(b.completed_at || '').localeCompare(String(a.completed_at || '')),
-			);
+			source = { list: TASKS, dateColumn: 'completed_at' };
+			items = await lists.newest(TASKS, 'completed_at', limit, statusIn(TASKS, 'completed'));
 			dedupScope = 'tasks_completed';
 		} else if (event === 'taskAssigned') {
 			// The organization's task list has no `assignee` filter, so `assignee=me`, sent until
 			// 1.4.1, was ignored and this fired for every new active task in the organization. The
 			// connected user's own list is /me/tasks; `status=active` keeps it to unfinished tasks and
-			// `newest` puts the newest first (#61).
-			const resp = await request(`/organizations/${organizationId}/me/tasks`, {
-				status: 'active',
-				sort: 'newest',
-				per_page: limit,
-			});
+			// `newest` puts the newest first (#61). This list has no query route yet.
+			const resp = await lists.get('/me/tasks', { status: 'active', sort: 'newest', per_page: limit });
 			items = (resp.data as IDataObject[]) || [];
 			dedupScope = 'tasks_assigned';
 		} else if (event === 'commentAdded') {
 			// Comments live on tasks (task.threads.data[]); there is no org-wide feed.
 			const watchType = this.getNodeParameter('commentWatchType') as string;
-			let runIds: string[] = [];
-			if (watchType === 'run') {
-				runIds = [this.getNodeParameter('watchRunId') as string];
-			} else {
-				const checklistId = this.getNodeParameter('watchChecklistId') as string;
-				const runsResp = await request(`/organizations/${organizationId}/runs`, {
-					checklist_id: checklistId,
-					sort: '-created_at',
-					per_page: limit,
-				});
-				runIds = ((runsResp.data as IDataObject[]) || [])
-					.map((r) => r.id as string)
-					.filter(Boolean);
+			commentsOf = this.getNodeParameter(watchType === 'run' ? 'watchRunId' : 'watchChecklistId') as string;
+			let runIds = [commentsOf];
+			if (watchType !== 'run') {
+				const runs = await lists.newest(PROCESSES, 'started_at', limit, launchedFrom(commentsOf));
+				runIds = runs.map((run) => run.id as string);
 			}
 
 			const threads: IDataObject[] = [];
 			for (const runId of runIds) {
-				const tasksResp = await request(
-					`/organizations/${organizationId}/runs/${runId}/tasks`,
-					{ with: 'threads', per_page: 100 },
-				);
+				// The query route gives the number of comments on a task, not their text.
+				const tasksResp = await lists.get(`/runs/${runId}/tasks`, { with: 'threads', per_page: 100 });
 				const tasks = (tasksResp.data as IDataObject[]) || [];
 				for (const task of tasks) {
 					const wrapper = (task.threads as IDataObject) || {};
@@ -674,32 +658,59 @@ export class TallyfyTrigger implements INodeType {
 			dedupScope = `comments_${watchType}`;
 		}
 
-		// De-duplicate client-side by object id (the API ignores every *_since date cursor).
-		const seenKey = `seen_${event}_${dedupScope}`;
-		const seen = (staticData[seenKey] as string[]) || [];
-		const seenSet = new Set(seen);
-
-		const fresh = items.filter(
-			(item) => item && item.id !== undefined && !seenSet.has(String(item.id)),
-		);
+		const whole = async (rows: IDataObject[]) => (source ? await lists.records(source.list, rows) : rows);
 
 		// Manual (test) execution: show the newest items without persisting state.
 		if (isManual) {
 			if (!items.length) return null;
-			return [this.helpers.returnJsonArray(items.slice(0, limit))];
+			return [this.helpers.returnJsonArray(await whole(items.slice(0, limit)))];
 		}
 
-		// First poll: seed the seen-set so activation does not replay the whole backlog.
-		if (!seen.length) {
-			const ids = items.map((item) => String(item.id)).filter((id) => id !== 'undefined');
-			staticData[seenKey] = ids.slice(0, SEEN_CAP);
+		// De-duplicate client-side by object id (the API ignores every *_since date cursor).
+		const seenKey = `seen_${event}_${dedupScope}`;
+		const seen = staticData[seenKey] as string[] | undefined;
+		const idsOf = (some: IDataObject[]) => some.map((item) => String(item.id)).filter((id) => id !== 'undefined');
+
+		// The comments of every process have one key, so a second one tells whose they are. The state of
+		// 1.4.2 does not have it, and is taken for the one that is watched now.
+		let isAnother = false;
+		if (commentsOf) {
+			isAnother = (staticData[`${seenKey}_of`] ?? commentsOf) !== commentsOf;
+			staticData[`${seenKey}_of`] = commentsOf;
+		}
+
+		// A list with as many items as the limit was cut off, so there can be older ones that nobody has
+		// seen. One of them takes the last place when a process is archived or a task is reopened. So the
+		// date of the oldest item is kept from the first poll on, and what is not after it is not new.
+		const dateOf = (item: IDataObject) => String(item[source?.dateColumn ?? ''] ?? '');
+		const cutOffAt = (known: IDataObject[]) => (items.length < limit ? '' : (known.map(dateOf).sort()[0] ?? ''));
+		const sinceKey = `${seenKey}_since`;
+
+		// First poll: seed the seen-set so activation does not replay the whole backlog. A first poll
+		// that finds nothing leaves an empty set, so the first item after it is a new one.
+		if (!seen || isAnother) {
+			staticData[seenKey] = idsOf(items).slice(0, SEEN_CAP);
+			staticData[sinceKey] = cutOffAt(items);
 			return null;
 		}
 
-		if (!fresh.length) return null;
+		const seenSet = new Set(seen);
+		const isSeen = (item: IDataObject) => seenSet.has(String(item.id));
+		const since = (staticData[sinceKey] ??= cutOffAt(items.filter(isSeen))) as string; // 1.4.2 kept no date
+		const isNew = (item: IDataObject) => !since || dateOf(item) > since;
+		const unseen = items.filter((item) => item && item.id !== undefined && !isSeen(item));
+		if (!unseen.length) return null;
 
-		const newIds = fresh.map((item) => String(item.id));
-		staticData[seenKey] = [...newIds, ...seen].slice(0, SEEN_CAP);
-		return [this.helpers.returnJsonArray(fresh)];
+		// They are stored before the reads, because the next poll can come while this one still reads.
+		// When a read fails they are taken out, so that a later poll finds them again.
+		staticData[seenKey] = [...idsOf(unseen), ...seen].slice(0, SEEN_CAP);
+		try {
+			const fresh = await whole(unseen.filter(isNew));
+			return fresh.length ? [this.helpers.returnJsonArray(fresh)] : null;
+		} catch (error) {
+			const notRead = new Set(idsOf(unseen));
+			staticData[seenKey] = (staticData[seenKey] as string[]).filter((id) => !notRead.has(id));
+			throw new NodeApiError(this.getNode(), error as JsonObject);
+		}
 	}
 }

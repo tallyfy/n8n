@@ -48,6 +48,48 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 `test/scripts/check-changelog.test.ts`.
 
 ## [Unreleased]
+### Fixed
+- **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
+  processes, went out under a name that the API doesn't know. The API ignored them, so the list
+  came back whole or empty. Now Completed gives completed processes and tasks, Archived gives
+  archived ones, and Draft gives the blueprints that are not marked as completed. A workflow that
+  was saved with one of these values needs no change. Where a list has no such status, for example
+  Draft on processes, the node stops with an error that names the ones it has. (#63)
+- **Return All gives each item once.** The node went by page number, so an item could come twice or
+  be left out when the list changed in the meantime. It now goes from page to page by a cursor.
+- **Sort By works on blueprints, tasks, guests, groups and tags too.** Only processes were sorted
+  before. Tasks, guests and tags have no date of their last change, so Updated Date leaves them in
+  their usual order. Users, and the tasks of one member, still come in their usual order.
+- **Tags takes names and IDs.** Before, processes took IDs only, and blueprints and tasks took names
+  only.
+- **Search works on groups and on the tasks of a guest.**
+- **Process > Get Tasks gives every task.** It gave the first 10.
+- **A Tallyfy Trigger in Polling mode starts for the first item after a poll that found nothing.** It
+  took that item for a part of the backlog. This holds for a new process, a completed task and a
+  comment.
+- **New Process Launched and Task Completed no longer start for an old item that moves up in the
+  list.** When a process was archived or a task was reopened, an older one took the last place in the
+  list and started the workflow. A higher Limit did the same.
+- **Comment Or Issue Added no longer starts for old comments when you point it at another process or
+  blueprint.** The first poll after the change now learns which comments are there.
+
+### Changed
+- **Long lists take more time.** Get Many finds the items first and then reads each one, so that an
+  item keeps all of its fields. The first 100 take up to 10 seconds. After those the node reads 5 a
+  second, to stay under the API's limit of requests. Tasks of the same process come together.
+- Get Many, Get Tasks and the trigger in Polling mode wait 20 seconds when the API answers that there
+  were too many requests, or fails to answer. Then they ask again, up to three times. Get Many on
+  users and folders gives an error, as before.
+- Items have a few more fields: `overdue` on processes, `summary`, `original_summary` and `shown_at` on
+  tasks, and `kickoff_form_borrower_count` on blueprints. No field of an item is gone or renamed.
+- **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. It was the
+  address of the next page. To get the rest of a list, use Return All. `total`, `count`, `per_page`,
+  `current_page` and `total_pages` are there as before.
+- A blueprint that you may see but not open comes with fewer fields, as the list shows it. So do
+  archived blueprints, which Get Many can now give.
+- Items with a date in the same second can come in another order.
+- Blueprint > List Steps and Process > Get Tasks give all of it as one page in `meta.pagination`.
+- Status and Tags are no longer offered for users, guests, groups and tags. They had no effect there.
 
 ## [1.4.2] - 2026-11-19
 

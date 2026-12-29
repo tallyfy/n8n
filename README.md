@@ -172,9 +172,25 @@ Start a workflow when work happens in Tallyfy:
 
 ### Filtering and Pagination
 
-When using "Get Many" operations, you can:
-- Filter by status, tags, or search terms
-- Control pagination with the "Return All" option or set specific limits
+**Get Many** gives the first items up to the **Limit**, 100 at most, as one item with `data` and `meta`. With **Return All** it gives the whole list, and each entry is an item of its own.
+
+**Status** works on blueprints, processes and tasks:
+
+| Status | Blueprints | Processes | Tasks |
+|---|---|---|---|
+| Active | all that are not archived | running | to do |
+| Archived | archived | archived | archived, but not in a list for one person |
+| Completed | marked as completed | complete | complete |
+| Draft | not marked as completed | no | no |
+| Issue | no | blocked by an issue | with an open issue |
+
+Where the table says no, the node stops with an error that names the statuses you can use.
+
+**Tags** takes names or IDs, separated by commas. A process needs all of the tags. A blueprint needs one of them, and its name has to be complete. A task is found by one tag that has every name in it, so a part of a name is enough.
+
+**Sort By** works on blueprints, processes, tasks, guests, groups and tags. Tasks, guests and tags have no date of their last change, so **Updated Date** leaves them in their usual order. Users, and the tasks of one member, always come in their usual order.
+
+Long lists take time. A list gives a short row for each item, and the node then reads the items one by one, because only the whole item has fields such as the kickoff answers. The first 100 take up to 10 seconds. After those the node reads 5 a second, so 1,000 processes take about 3 minutes. Tasks of the same process come together and are faster. Use **Limit**, **Status**, **Tags** or **Search** when you don't need all of them.
 
 ### Error Handling
 
@@ -227,7 +243,7 @@ Releases are published by GitHub Actions using npm trusted publishing (OIDC), wi
 
 ## API Rate Limits
 
-Tallyfy applies rate limits to its API. The node passes rate-limit responses through, so add delays between large bulk operations if you hit them.
+Tallyfy takes [600 requests a minute](https://tallyfy.com/products/pro/integrations/open-api/#rate-limits) from each user. **Get Many** on blueprints, processes, tasks, guests, groups and tags stays under that, and so does **Get Tasks**. When Tallyfy answers that there were too many requests, or fails to answer, they wait 20 seconds and ask again, up to three times. The trigger in Polling mode does that too. The other operations, **Get Many** on users and folders among them, give you that answer as an error, so add delays between large bulk operations if you hit it.
 
 ## Support
 
