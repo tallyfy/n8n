@@ -19,6 +19,7 @@ const RETRY_WAIT = 20_000; // requests are counted by the minute, so four tries 
 const TRIES = 4;
 const IDS_IN_A_CONDITION = 100;
 const CONDITIONS_IN_A_FILTER = 40;
+const IDS_IN_A_FILTER = IDS_IN_A_CONDITION * CONDITIONS_IN_A_FILTER;
 
 /** Sends one request as the connected user. The path starts after `/organizations/{org}`. */
 export type SendRequest = (
@@ -338,8 +339,11 @@ export class TallyfyLists {
 		if (list.idInSearch?.test(wanted)) return { search: wanted };
 		const matches = list.searchColumns.map((column) => where(column, 'contains', wanted));
 		if (list.inProcesses) {
-			// A task is also found by the name of its process.
-			const processes = await this.everyRow(PROCESSES, { filter: allOf(where('name', 'contains', wanted), archived) });
+			// A task is also found by the name of its process. When more processes have the text than a filter
+			// takes, the API's own search does it. That one finds a task by its description too.
+			const named = { filter: allOf(where('name', 'contains', wanted), archived) };
+			const processes = await this.everyRow(PROCESSES, named, IDS_IN_A_FILTER);
+			if (processes.length > IDS_IN_A_FILTER) return { search: wanted };
 			matches.push(...namesOneOf('process', processes));
 		}
 		return { filter: anyOf(matches) };
@@ -365,15 +369,18 @@ export class TallyfyLists {
 
 	// -------- requests --------
 
-	/** All rows, page after page. By id, as a row that changes place meanwhile can come twice. */
-	private async everyRow(list: List, query: Query): Promise<IDataObject[]> {
+	/**
+	 * All rows, page after page. By id, as a row that changes place meanwhile can come twice. With `most`
+	 * it stops as soon as there are more than that.
+	 */
+	private async everyRow(list: List, query: Query, most = Infinity): Promise<IDataObject[]> {
 		const rows = new Map<unknown, IDataObject>();
 		let cursor: string | undefined;
 		do {
 			const page = await this.page(list, query, PAGE_SIZE, cursor);
 			for (const row of page.rows) rows.set(row.id, row);
 			cursor = page.next;
-		} while (cursor);
+		} while (cursor && rows.size <= most);
 		return [...rows.values()];
 	}
 

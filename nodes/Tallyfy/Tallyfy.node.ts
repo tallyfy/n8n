@@ -3725,6 +3725,7 @@ export class Tallyfy implements INodeType {
 							// These lists have no tags to filter by.
 							hide: {
 								'/resource': ['group', 'guest', 'tag', 'user'],
+								'/operation': ['getGuestTasks', 'getMyTasks', 'getUserTasks'],
 							},
 						},
 						default: '',

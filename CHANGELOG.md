@@ -84,11 +84,15 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 - **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. It was the
   address of the next page. To get the rest of a list, use Return All. An item has the fields that it
   had.
-- **`total`, `total_pages` and `visible_tasks_total` can be null** in the `meta` of a very long list
-  with a Limit. The API stops counting after a moment, and the node does not pass on a guess.
+- **`total`, `total_pages` and `visible_tasks_total` can be null** in the `meta` of a list with a
+  Limit, when there are very many items to count. The API stops counting after a moment, and the node
+  does not pass on a guess.
 - Items with a date in the same second can come in another order.
 - Blueprint > List Steps and Process > Get Tasks give all of it as one page in `meta.pagination`.
-- Status and Tags are no longer offered for users, guests, groups and tags. They had no effect there.
+- Status and Tags are no longer offered for users, guests, groups and tags, nor Tags for the tasks of
+  one guest or one member. They had no effect there.
+- Search on tasks looks in the names of tasks and of their processes, as before. When more than 4,000
+  processes have the text in their name, it also finds tasks that have it in their description.
 
 ## [1.4.2] - 2026-11-19
 

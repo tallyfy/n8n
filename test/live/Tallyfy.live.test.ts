@@ -265,7 +265,9 @@ d('Tallyfy live API', () => {
 		const totalOf = async (params: IDataObject, filters: IDataObject): Promise<number> => {
 			const res = await runLive({ operation: 'getAll', returnAll: false, limit: 1, ...params, filters });
 			const meta = (res.out[0].json as IDataObject).meta as IDataObject;
-			return Number((meta.pagination as IDataObject).total);
+			const { total } = meta.pagination as IDataObject;
+			if (typeof total !== 'number') throw new Error('the API did not count this list, so this test can tell nothing');
+			return total;
 		};
 
 		it.each(['process', 'task', 'blueprint'])('Completed gives a part of the %s list', async (resource) => {

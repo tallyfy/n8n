@@ -196,6 +196,14 @@ describe('TallyfyTrigger - polling for processes and completed tasks', () => {
 		expect(await new TallyfyTrigger().poll.call(ctx)).toBeNull();
 	});
 
+	it('takes a Limit above 100 for 100, which is all that a page gives', async () => {
+		const runs = Array.from({ length: 101 }, (_, i) => launched(String(i + 100), `${10 + Math.floor(i / 60)}:${String(i % 60).padStart(2, '0')}`));
+		const { poll } = polling('processLaunched', { runs }, { limit: 200 });
+		expect(await poll()).toEqual([]);
+		runs[100].archived = true; // so the oldest one takes the last place
+		expect(await poll()).toEqual([]);
+	});
+
 	it('starts once when two polls overlap', async () => {
 		const runs = [launched('1', '09:00')];
 		const { poll, staticData } = polling('processLaunched', { runs });

@@ -186,7 +186,7 @@ Start a workflow when work happens in Tallyfy:
 
 Where the table says no, the node stops with an error that names the statuses you can use.
 
-**Tags** takes names or IDs, separated by commas. A process needs all of the tags. A blueprint needs one of them, and its name has to be complete. A task is found by one tag that has every name in it, so a part of a name is enough.
+**Tags** takes names or IDs, separated by commas. A process needs all of the tags. A blueprint needs one of them, and its name has to be complete. A task is found by one tag that has every name in it, so a part of a name is enough. The tasks of one guest or one member can't be filtered by tags.
 
 **Sort By** works on blueprints, processes, tasks, guests, groups, tags and users. Tallyfy can't sort tasks, guests, tags and users by the date of their last change, so **Updated Date** leaves them in their usual order. The tasks of one member always come in their usual order.
 

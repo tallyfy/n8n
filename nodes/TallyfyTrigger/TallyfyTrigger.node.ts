@@ -557,7 +557,7 @@ export class TallyfyTrigger implements INodeType {
 		const organizationId = credentials.organizationId as string;
 
 		const event = this.getNodeParameter('event') as string;
-		const limit = this.getNodeParameter('limit', 50) as number;
+		const limit = Math.min(this.getNodeParameter('limit', 50) as number, 100); // a page gives no more
 		const staticData = this.getWorkflowStaticData('node') as IDataObject;
 		const isManual = this.getMode() === 'manual';
 

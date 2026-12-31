@@ -371,10 +371,10 @@ describe('The Status filter (#63)', () => {
 
 	it('keeps the option values that a saved workflow holds, and n8n still loads them', () => {
 		const { description } = new Tallyfy();
-		const load = (resource: string) =>
+		const load = (resource: string, operation = 'getAll') =>
 			NodeHelpers.getNodeParameters(
 				description.properties,
-				{ ...all(resource, { status: 'completed', tag: 'HR' }) } as INodeParameters,
+				{ ...all(resource, { status: 'completed', tag: 'HR' }, operation) } as INodeParameters,
 				true,
 				false,
 				{ typeVersion: 1 },
@@ -386,6 +386,10 @@ describe('The Status filter (#63)', () => {
 		// These lists have no status and no tags to filter by, so n8n does not offer either there.
 		for (const resource of ['guest', 'tag', 'group', 'user']) {
 			expect(load(resource).filters).toEqual({});
+		}
+		// The tasks of one person have a status, but Tallyfy can't filter them by tags.
+		for (const operation of ['getGuestTasks', 'getMyTasks', 'getUserTasks']) {
+			expect(load('task', operation).filters).toEqual({ status: 'completed' });
 		}
 	});
 
@@ -454,6 +458,14 @@ describe('Search', () => {
 		server.tables['/tasks'] = { rows: [task('t1', { process: { id: 'p0250' } })], record: whole };
 		expect(ids((await run(all('task', { q: 'process' }), server)).items)).toEqual(['t1']);
 	});
+
+	it('leaves the search to the API when more processes have the text than a filter takes', async () => {
+		const server = manyProcesses(4_200);
+		server.tables['/tasks'] = { rows: [task('t1', { description: 'Close the process' }), task('t2')], record: whole };
+		expect(ids((await run(all('task', { q: 'process' }), server)).items)).toEqual(['t1']);
+		expect(server.queries('/runs')).toHaveLength(41); // and does not read them to the end
+		expect(server.queries('/tasks')).toEqual([expect.objectContaining({ search: 'process' })]);
+	});
 });
 
 describe('Sort By', () => {
@@ -467,7 +479,7 @@ describe('Sort By', () => {
 		['group', 'name', ['gr2', 'gr1']],
 		['user', 'name', [102, 101]],
 		['user', '-created_at', [102, 101]],
-		// Tags have no date of a change, so the usual order stays.
+		// Tags cannot be sorted by the date of their last change, so the usual order stays.
 		['tag', '-updated_at', [TAG.hr, TAG.sales, TAG.salesUk]],
 	])('%s by %s', async (resource, sort, expected) => {
 		expect(ids((await run(all(resource, { sort }))).items)).toEqual(expected);
