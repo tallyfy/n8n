@@ -62,8 +62,9 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   jobs still go by page number.
 - **Sort By works on blueprints, tasks, guests, groups, tags and users too.** Only processes were
   sorted before. Tallyfy can't sort tasks, guests, tags and users by the date of their last change,
-  so Updated Date leaves them in their usual order. The tasks of one member still come in their
-  usual order.
+  so Updated Date leaves them in their usual order. On processes it had no effect either. There it now
+  goes by the last activity, such as a finished task or a comment, because finishing a task doesn't
+  change the `last_updated` of a process. The tasks of one member still come in their usual order.
 - **Tags takes names and IDs.** Before, processes took IDs only, and blueprints and tasks took names
   only.
 - **Search works on groups and on the tasks of a guest.**

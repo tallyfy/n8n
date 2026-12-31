@@ -121,6 +121,7 @@ Job resource, counted from the operation lists in `nodes/Tallyfy/Tallyfy.node.ts
   an order, such as `complete` and `newest`, stay in `apiStatuses` and `sorts`, with what they gave.
   Tags have no option of their own, so their words are in `statuses` and the options are in `apiStatuses`.
   Never hide a field from a list that reads it: n8n drops a hidden value without a word.
+  What changed last in a process is `last_activity_at`. Finishing a task does not move `last_updated`.
   `statusIn` makes a status that a list lacks an error where the API gave every item, because a list
   that ignores its filter looks the same as one that applied it. Where the API gave nothing, such as
   Issue on blueprints, the list stays empty. A row holds its id and the columns it was asked for. So everything that a

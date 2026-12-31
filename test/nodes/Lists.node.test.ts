@@ -23,7 +23,8 @@ const whole = (row: IDataObject) => ({ id: row.id, name: row.name ?? row.title, 
 function process(id: string, fields: IDataObject = {}): IDataObject {
 	return {
 		id, name: `Process ${id}`, status: 'active', archived: false, started_at: '2026-01-01T00:00:00Z',
-		last_updated: '2026-01-01T00:00:00Z', tags: [], number: `process-${id}`, ...fields,
+		last_updated: '2026-01-01T00:00:00Z', last_activity_at: '2026-01-01T00:00:00Z', tags: [], number: `process-${id}`,
+		...fields,
 	};
 }
 
@@ -725,6 +726,16 @@ describe('A word of the API in Sort By', () => {
 });
 
 describe('Sort By', () => {
+	it('puts a process first in which a task was finished last, though its own date stays', async () => {
+		const server = new QueryServer({ '/runs': { rows: [
+			process('renamed', { last_updated: '2026-01-02T00:00:00Z', last_activity_at: '2026-01-02T00:00:00Z' }),
+			process('quiet'),
+			process('task-finished', { last_activity_at: '2026-01-03T00:00:00Z' }),
+		], record: whole } });
+		expect(ids((await run(all('process', { sort: '-updated_at' }), server)).items)).toEqual(['task-finished', 'renamed', 'quiet']);
+		expect(ids((await run(all('process', { sort: 'updated_at' }), server)).items)).toEqual(['quiet', 'renamed', 'task-finished']);
+	});
+
 	it.each([
 		['process', 'name', ['p3', 'p1', 'p2']],
 		['process', '-created_at', ['p3', 'p2', 'p1']],

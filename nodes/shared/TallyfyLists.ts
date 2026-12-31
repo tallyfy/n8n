@@ -190,7 +190,7 @@ export const PROCESSES: List = {
 	sorts: {
 		created_at: 'started_at',
 		name: 'name',
-		updated_at: 'last_updated',
+		updated_at: 'last_activity_at', // finishing a task does not move last_updated
 		type: 'type',
 		due_date: () => [by('due')],
 	},
