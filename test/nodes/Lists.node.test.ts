@@ -285,6 +285,28 @@ describe('A limited list stays one item with data and meta', () => {
 		const { items } = await run(limited('task', 1));
 		expect(items[0].meta).toMatchObject({ pagination: { total: 4 }, visible_tasks_total: 3 });
 	});
+
+	it.each([
+		['no number', { count: null, countIsEstimate: null, countIsAtLeast: null }],
+		['a guess', { count: 206, countIsEstimate: true, countIsAtLeast: false }],
+		['a part', { count: 10_000, countIsEstimate: false, countIsAtLeast: true }],
+	])('says that the total is not known when the API gives %s, and never 0', async (_answer, counted) => {
+		const server = new QueryServer(sample());
+		server.counted = () => counted;
+		const { items } = await run(limited('task', 2), server);
+		expect(items[0].data).toHaveLength(2);
+		expect(items[0].meta).toEqual({
+			pagination: { total: null, count: 2, per_page: 2, current_page: 1, total_pages: null, links: {} },
+			visible_tasks_total: null,
+		});
+	});
+
+	it('knows the total without a number when all of them are on the page', async () => {
+		const server = new QueryServer(sample());
+		server.counted = () => ({ count: null, countIsEstimate: null, countIsAtLeast: null });
+		const { items } = await run(limited('process', 5), server);
+		expect((items[0].meta as IDataObject).pagination).toMatchObject({ total: 3, total_pages: 1 });
+	});
 });
 
 // tallyfy/n8n#63: Completed and Draft were sent under names that the API does not know, and it

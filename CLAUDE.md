@@ -121,7 +121,9 @@ Job resource, counted from the operation lists in `nodes/Tallyfy/Tallyfy.node.ts
   as one that applied it. A row holds its id and the columns it was asked for. So everything that a
   workflow gets is asked for with `"record": true`, which gives each row the whole item. Never build an
   item from columns: a workflow would lose fields such as `prerun` and `taskdata`. A row without its
-  `record` is an error, and a `record` of null is an item that was deleted in the meantime. Get My
+  `record` is an error. A `record` of null is an item that the user can no longer read, because it was
+  deleted or closed to them in the meantime. The API stops counting a long list after 0.3 seconds and
+  then gives no number, a guess or a part, so a `total` is an exact number or null, never 0. Get My
   Tasks, Get User Tasks, Task Assigned To Me, the comments of the trigger, folders and scheduled jobs
   are read with GET. The option values in the node (`completed`, `draft`) never change, since saved
   workflows hold them.

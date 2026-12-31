@@ -188,7 +188,7 @@ Where the table says no, the node stops with an error that names the statuses yo
 
 **Tags** takes names or IDs, separated by commas. A process needs all of the tags. A blueprint needs one of them, and its name has to be complete. A task is found by one tag that has every name in it, so a part of a name is enough.
 
-**Sort By** works on blueprints, processes, tasks, guests, groups, tags and users. Tasks, guests, tags and users have no date of their last change, so **Updated Date** leaves them in their usual order. The tasks of one member always come in their usual order.
+**Sort By** works on blueprints, processes, tasks, guests, groups, tags and users. Tallyfy can't sort tasks, guests, tags and users by the date of their last change, so **Updated Date** leaves them in their usual order. The tasks of one member always come in their usual order.
 
 ### Error Handling
 
@@ -241,7 +241,7 @@ Releases are published by GitHub Actions using npm trusted publishing (OIDC), wi
 
 ## API Rate Limits
 
-Tallyfy takes [600 requests a minute](https://tallyfy.com/products/pro/integrations/open-api/#rate-limits) from each user. **Return All** takes one request for each 100 items. When Tallyfy answers that there were too many requests, or fails to answer, **Get Many** and **Get Tasks** wait 20 seconds and ask again, up to three times. The trigger in Polling mode does that too. The other operations give you that answer as an error, and so do the lists of folders, scheduled jobs and one member's tasks. Add delays between large bulk operations if you hit it.
+Tallyfy takes [600 requests a minute](https://tallyfy.com/products/pro/integrations/open-api/#rate-limits) from each user. **Return All** takes one request for each 100 items. When Tallyfy answers that there were too many requests, or fails to answer, **Get Many**, **Get Guest Tasks**, **Get Tasks** and **List Steps** wait 20 seconds and ask again, up to three times. So do the ID Finder, except for form fields, and the trigger in Polling mode. The other operations give you that answer as an error, and so do the lists of folders, scheduled jobs and one member's tasks. Add delays between large bulk operations if you hit it.
 
 ## Support
 

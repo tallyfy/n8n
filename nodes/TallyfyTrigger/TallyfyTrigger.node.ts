@@ -674,16 +674,21 @@ export class TallyfyTrigger implements INodeType {
 		const unseen = items.filter((item) => item && item.id !== undefined && !isSeen(item));
 		if (!unseen.length) return null;
 
-		// They are stored before the reads, because the next poll can come while this one still reads.
-		// When a read fails they are taken out, so that a later poll finds them again.
+		// They are stored before the whole items are asked for, because the next poll can come meanwhile.
+		// One that does not come is taken out again, so that a later poll finds it: the request failed,
+		// or somebody archived it since.
 		staticData[seenKey] = [...idsOf(unseen), ...seen].slice(0, SEEN_CAP);
+		const starting = unseen.filter(isNew);
+		let fresh: IDataObject[] = [];
 		try {
-			const fresh = await whole(unseen.filter(isNew));
-			return fresh.length ? [this.helpers.returnJsonArray(fresh)] : null;
+			fresh = await whole(starting);
 		} catch (error) {
-			const notRead = new Set(idsOf(unseen));
-			staticData[seenKey] = (staticData[seenKey] as string[]).filter((id) => !notRead.has(id));
 			throw new NodeApiError(this.getNode(), error as JsonObject);
+		} finally {
+			const came = new Set(idsOf(fresh));
+			const missing = new Set(idsOf(starting).filter((id) => !came.has(id)));
+			staticData[seenKey] = (staticData[seenKey] as string[]).filter((id) => !missing.has(id));
 		}
+		return fresh.length ? [this.helpers.returnJsonArray(fresh)] : null;
 	}
 }

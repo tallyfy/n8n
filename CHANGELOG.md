@@ -56,10 +56,12 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   was saved with one of these values needs no change. Where a list has no such status, for example
   Draft on processes, the node stops with an error that names the ones it has. (#63)
 - **Return All gives each item once.** The node went by page number, so an item could come twice or
-  be left out when the list changed in the meantime. It now goes from page to page by a cursor.
+  be left out when the list changed in the meantime. It now goes from page to page by a cursor. Get My
+  Tasks, Get User Tasks, folders and scheduled jobs still go by page number.
 - **Sort By works on blueprints, tasks, guests, groups, tags and users too.** Only processes were
-  sorted before. Tasks, guests, tags and users have no date of their last change, so Updated Date
-  leaves them in their usual order. The tasks of one member still come in their usual order.
+  sorted before. Tallyfy can't sort tasks, guests, tags and users by the date of their last change,
+  so Updated Date leaves them in their usual order. The tasks of one member still come in their
+  usual order.
 - **Tags takes names and IDs.** Before, processes took IDs only, and blueprints and tasks took names
   only.
 - **Search works on groups and on the tasks of a guest.**
@@ -74,13 +76,16 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   blueprint.** The first poll after the change now learns which comments are there.
 
 ### Changed
-- Get Many, Get Tasks and the trigger in Polling mode wait 20 seconds when the API answers that there
-  were too many requests, or fails to answer. Then they ask again, up to three times. Get Many on
-  folders and scheduled jobs gives an error, as before.
+- Get Many, Get Guest Tasks, Get Tasks, List Steps, the ID Finder and the trigger in Polling mode wait
+  20 seconds when the API answers that there were too many requests, or fails to answer. Then they
+  ask again, up to three times. The lists of folders, scheduled jobs and one member's tasks, and Find
+  Form Field ID, give an error, as before.
 - When the API refuses a list, for example because the Search text is too long, the error says why.
 - **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. It was the
-  address of the next page. To get the rest of a list, use Return All. `total`, `count`, `per_page`,
-  `current_page` and `total_pages` are there as before. An item has the fields that it had.
+  address of the next page. To get the rest of a list, use Return All. An item has the fields that it
+  had.
+- **`total`, `total_pages` and `visible_tasks_total` can be null** in the `meta` of a very long list
+  with a Limit. The API stops counting after a moment, and the node does not pass on a guess.
 - Items with a date in the same second can come in another order.
 - Blueprint > List Steps and Process > Get Tasks give all of it as one page in `meta.pagination`.
 - Status and Tags are no longer offered for users, guests, groups and tags. They had no effect there.

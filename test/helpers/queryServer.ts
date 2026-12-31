@@ -67,6 +67,9 @@ export class QueryServer {
 	/** The fields that a query takes. An API that does not know one of them refuses the query. */
 	fields = ['v', 'columns', 'filter', 'sort', 'search', 'cursor', 'page_size', 'count', 'record'];
 
+	/** What a query says about the number of rows. The API stops counting after a while, and then it gives no number, a guess or a part. */
+	counted: (rows: number) => IDataObject = (count) => ({ count, countIsEstimate: false, countIsAtLeast: false });
+
 	constructor(readonly tables: Record<string, Table>) {}
 
 	/** Hand this to createContextMock as `httpImpl`. */
@@ -153,7 +156,7 @@ export class QueryServer {
 			meta: {
 				hasMore,
 				nextCursor: hasMore ? JSON.stringify([from + size, asked]) : null,
-				...(count === 'exact' && { count: found.length }),
+				...(count === 'exact' && this.counted(found.length)),
 			},
 		} as IDataObject;
 	}

@@ -191,7 +191,7 @@ export const MEMBERS: List = {
 /** A Limit as a page size, which is a whole number from 1 to 100. */
 const sizeOf = (limit: number) => Math.min(Math.max(Math.floor(limit), 1), PAGE_SIZE);
 
-/** The whole items of these rows, in the same order. One that was deleted in the meantime has no record. */
+/** The whole items of these rows, in the same order. One that the user can no longer read has a record of null. */
 function recordsOf(rows: IDataObject[]): IDataObject[] {
 	if (rows.some((row) => row.record === undefined)) {
 		throw new Error('Tallyfy gave this list without the whole items. Try again later.');
@@ -230,14 +230,14 @@ function namesOneOf(column: string, rows: IDataObject[]): IDataObject[] {
 	return conditions;
 }
 
-/** `meta.pagination` of a list that is given as one page. */
-function pageOf(items: IDataObject[], total: number, perPage: number): IDataObject {
+/** `meta.pagination` of a list that is given as one page. A total that is not known is null. */
+function pageOf(items: IDataObject[], total: number | null, perPage: number): IDataObject {
 	return {
 		total,
 		count: items.length,
 		per_page: perPage,
 		current_page: 1,
-		total_pages: Math.max(Math.ceil(total / perPage), 1),
+		total_pages: total === null ? null : Math.max(Math.ceil(total / perPage), 1),
 		links: {},
 	};
 }
@@ -389,11 +389,14 @@ export class TallyfyLists {
 			...(query.count && { count: 'exact' }),
 			...(cursor && { cursor }),
 		});
-		const meta = answer.meta as IDataObject;
+		const rows = answer.data as IDataObject[];
+		const { hasMore, nextCursor, count, countIsEstimate, countIsAtLeast } = answer.meta as IDataObject;
+		// The API stops counting a long list after a moment, and then it gives no number, a guess or a part.
+		const counted = countIsEstimate || countIsAtLeast ? null : ((count ?? null) as number | null);
 		return {
-			rows: answer.data as IDataObject[],
-			total: Number(meta.count),
-			next: meta.hasMore ? (meta.nextCursor as string) : undefined,
+			rows,
+			total: hasMore || cursor ? counted : rows.length,
+			next: hasMore ? (nextCursor as string) : undefined,
 		};
 	}
 

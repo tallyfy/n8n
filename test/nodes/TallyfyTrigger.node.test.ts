@@ -92,6 +92,23 @@ describe('TallyfyTrigger - polling for processes and completed tasks', () => {
 		expect(await poll()).toEqual(['3']);
 	});
 
+	it('starts later for one that was archived between the poll and its record, once it is back', async () => {
+		const runs = [launched('1', '09:00')];
+		const { poll, server, staticData } = polling('processLaunched', { runs });
+		await poll();
+		runs.push(launched('2', '10:00'), launched('3', '11:00'));
+		server.before = ({ body }) => {
+			if (body?.record) runs[1].archived = true;
+		};
+		expect(await poll()).toEqual(['3']);
+		expect(staticData.seen_processLaunched_runs_all).toEqual(['3', '1']);
+		server.before = () => undefined;
+		expect(await poll()).toEqual([]);
+		runs[1].archived = false;
+		expect(await poll()).toEqual(['2']);
+		expect(await poll()).toEqual([]);
+	});
+
 	it('starts with the whole record, newest first', async () => {
 		const runs = [launched('1', '09:00')];
 		const { server, staticData } = polling('processLaunched', { runs });
