@@ -149,7 +149,9 @@ d('Tallyfy live API', () => {
 			const all = await runLive({ resource: 'blueprint', operation: 'getAll', returnAll: true, filters: {} });
 			expect(all.out.length).toBe(total);
 			expect(new Set(all.out.map((item) => (item.json as IDataObject).id)).size).toBe(total);
-			expect(all.captured[0].options.body).toMatchObject({ page_size: 100 });
+			expect(all.captured[0].options.body).toMatchObject({ page_size: 100, record: true });
+			expect(all.captured).toHaveLength(Math.ceil(total / 100)); // the whole items come with the pages
+			expect(all.out.every((item) => Array.isArray((item.json as IDataObject).prerun))).toBe(true);
 
 			const limited = await runLive({
 				resource: 'blueprint',
@@ -160,7 +162,7 @@ d('Tallyfy live API', () => {
 			});
 			const rows = ((limited.out[0].json as IDataObject).data as IDataObject[]) || [];
 			expect(rows.length).toBe(Math.min(12, total));
-		}, 600_000); // 5 reads a second after the first 100, so a large organization takes minutes
+		});
 
 		// List Steps once gave the first 10 steps only. It must return all 12 of 12, in order.
 		it('List Steps returns every step of a 12 step template, in order', async () => {
@@ -869,8 +871,10 @@ d('Tallyfy live API', () => {
 				filters: {},
 				limit: 5,
 			});
-			expect(String(res.captured[0].options.url)).toContain(`/organizations/${TEST_ORG}/users`);
-			expect(Array.isArray(res.out)).toBe(true);
+			expect(String(res.captured[0].options.url)).toContain(`/organizations/${TEST_ORG}/users/query`);
+			const users = (res.out[0].json as IDataObject).data as IDataObject[];
+			expect(typeof users[0].id).toBe('number');
+			expect(users[0]).toHaveProperty('date_format'); // which a row has no column for
 		});
 
 		it('gets the organization', async () => {

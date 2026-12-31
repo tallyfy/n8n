@@ -36,14 +36,10 @@ function task(id: string, fields: IDataObject = {}): IDataObject {
 
 function blueprint(id: string, fields: IDataObject = {}): IDataObject {
 	return {
-		id, title: `Blueprint ${id}`, summary: null, type: 'procedure', status: 'draft', is_pinned: false, starred: false,
-		steps_count: 0, use_case: null, department: null, explanation_video: null, created_at: '2026-01-01T00:00:00Z',
-		last_updated: '2026-01-01T00:00:00Z', archived_at: null, archived: false, can_read: true, tags: [], ...fields,
+		id, title: `Blueprint ${id}`, status: 'draft', is_pinned: false, created_at: '2026-01-01T00:00:00Z',
+		last_updated: '2026-01-01T00:00:00Z', archived: false, tags: [], ...fields,
 	};
 }
-
-const taskPath = (row: IDataObject) =>
-	`${row.process ? `/runs/${(row.process as IDataObject).id}` : ''}/tasks/${row.id}`;
 
 /** A small organization, with one row for each status of each list. */
 function sample(): Record<string, Table> {
@@ -62,24 +58,20 @@ function sample(): Record<string, Table> {
 				process('p3', { name: 'Audit', status: 'issue', started_at: '2026-01-03T00:00:00Z' }),
 				process('p4', { name: 'Old one', archived: true }),
 			],
-			record: (row) => ({
-				...whole(row),
-				archived_at: row.archived ? '2026-01-09' : null,
-				tasks: { data: tasks.filter((one) => (one.process as IDataObject)?.id === row.id && one.status !== 'auto-skipped').map(whole) },
-			}),
+			record: (row) => ({ ...whole(row), archived_at: row.archived ? '2026-01-09' : null }),
 		},
 		'/checklists': {
 			rows: [
 				blueprint('b1', { title: 'Alpha', status: 'completed', last_updated: '2026-01-03T00:00:00Z', tags: [{ id: TAG.hr }] }),
 				blueprint('b2', { title: 'Beta', last_updated: '2026-01-02T00:00:00Z', tags: [{ id: TAG.sales }] }),
-				blueprint('b3', { title: 'Gone', archived: true, archived_at: '2026-01-04T00:00:00Z', can_read: false }),
+				blueprint('b3', { title: 'Gone', archived: true }),
 			],
 			record: (row) => ({
 				...whole(row),
 				steps: { data: Array.from({ length: row.id === 'b1' ? 120 : 0 }, (_, i) => ({ id: `s${i + 1}`, position: i + 1 })) },
 			}),
 		},
-		'/tasks': { rows: tasks, record: whole, recordPath: taskPath },
+		'/tasks': { rows: tasks, record: whole },
 		'/guests/G1/tasks': {
 			rows: [
 				task('g1', { state: ['active', 'active_visible'] }),
@@ -91,7 +83,6 @@ function sample(): Record<string, Table> {
 		'/guests': {
 			rows: [{ id: '1', email: 'bo+x@example.com', name: 'Bo', created_at: '2026-01-01' }],
 			record: whole,
-			recordPath: (row) => `/guests/${encodeURIComponent(String(row.email))}`,
 		},
 		'/tags': {
 			rows: [
@@ -104,16 +95,20 @@ function sample(): Record<string, Table> {
 		'/groups': {
 			rows: [
 				{
-					id: 'gr1', name: 'Legal', description: 'Lawyers', logo: null, created_at: '2026-01-01', last_updated: '2026-01-02',
-					members: [{ id: '101', label: 'Ana' }], guests: [{ id: '7', label: 'bo@example.com' }],
+					id: 'gr1', name: 'Legal', description: 'Lawyers', created_at: '2026-01-01', last_updated: '2026-01-02',
 				},
-				{
-					id: 'gr2', name: 'Finance', description: null, logo: null, created_at: '2026-01-02', last_updated: '2026-01-03',
-					members: [], guests: [],
-				},
+				{ id: 'gr2', name: 'Finance', description: null, created_at: '2026-01-02', last_updated: '2026-01-03' },
 			],
+			record: whole,
 		},
-		'/users': { rows: [{ id: '101', name: 'Ana Ito', email: 'ana@example.com', created_at: '2026-01-01' }] },
+		'/users': {
+			rows: [
+				{ id: '101', name: 'Ito Ana', email: 'ana@example.com', created_at: '2026-01-01' },
+				{ id: '102', name: 'Bo Ek', email: 'bo@example.com', created_at: '2026-01-02' },
+			],
+			// The id is a number in the record and a text in the row, and the record has no `name`.
+			record: ({ id, email }) => ({ id: Number(id), email, only_in_the_record: `all of ${id}` }),
+		},
 	};
 }
 
@@ -152,8 +147,9 @@ describe('Return All gives every item once', () => {
 		const pages = server.queries('/runs');
 		expect(pages.map((page) => page.page_size)).toEqual([100, 100, 100]);
 		expect(pages.map((page) => page.cursor !== undefined)).toEqual([false, true, true]);
-		expect(pages.map((page) => page.count)).toEqual(['exact', undefined, undefined]); // a count costs time
-		expect(server.reads).toHaveLength(250);
+		expect(pages.map((page) => page.count)).toEqual([undefined, undefined, undefined]); // a count costs time
+		expect(pages.map((page) => page.record)).toEqual([true, true, true]);
+		expect(server.sent).toHaveLength(3); // the records come with the pages
 	});
 
 	it('gives a row once when it comes on two pages', async () => {
@@ -182,86 +178,79 @@ describe('An item is the whole record', () => {
 		['task', {}, ['t1', 't2', 't3', 't4']],
 		['guest', {}, ['1']],
 		['tag', {}, [TAG.hr, TAG.sales, TAG.salesUk]],
-	])('%s: every item has the fields that a row lacks', async (resource, filters, expected) => {
+		['group', {}, ['gr1', 'gr2']],
+		['user', {}, [101, 102]],
+	])('%s: an item is the record of its row, with nothing added', async (resource, filters, expected) => {
 		const { items } = await run(all(resource, filters));
 		expect(ids(items)).toEqual(expected);
 		expect(items.map((item) => item.only_in_the_record)).toEqual(expected.map((id) => `all of ${id}`));
+		expect(items.some((item) => 'record' in item)).toBe(false);
 	});
 
-	it('leaves out a record that is gone by the time it is read', async () => {
+	it('a limited list and the tasks of a guest have it too', async () => {
+		const tag = (await run(limited('tag', 1))).items[0].data as IDataObject[];
+		expect(tag).toEqual([{ id: TAG.hr, name: 'HR', only_in_the_record: `all of ${TAG.hr}` }]);
+		const { items } = await run(all('task', {}, 'getGuestTasks', { guestId: 'G1' }));
+		expect(items.map((item) => item.only_in_the_record)).toEqual(['all of g1', 'all of g2', 'all of g3']);
+	});
+
+	it('leaves out an item that was deleted while its page was read', async () => {
 		const server = new QueryServer(sample());
-		server.before = ({ path }) => {
-			if (path === '/runs/p2') throw new HttpFailure('404', 'gone');
-		};
+		server.tables['/runs'].record = (row) => (row.id === 'p2' ? null : whole(row));
 		expect(ids((await run(all('process'), server)).items)).toEqual(['p1', 'p3']);
 	});
 
-	it('stops at any other error, and does not give a list that is short', async () => {
+	it('asks for whole records only when it gives them', async () => {
+		const { server } = await run(limited('task', 5, { q: 'hire', tag: 'Sales' }));
+		const asked = server.sent.map(({ path, body }) => [path, body?.record ?? false, body?.columns]);
+		expect(asked).toEqual([
+			['/tags/query', false, []], // which tags have this name
+			['/runs/query', false, []], // which processes have this name
+			['/tasks/query', true, []],
+			['/tasks/query', false, []], // the count for visible_tasks_total
+		]);
+	});
+
+	it('says what the API said when it does not know whole records, and gives no empty items', async () => {
 		const server = new QueryServer(sample());
-		server.before = ({ path }) => {
-			if (path === '/runs/p2') throw new HttpFailure('403', 'not yours');
-		};
-		await expect(run(all('process'), server)).rejects.toMatchObject({ httpCode: '403' });
-	});
-
-	it('gives a blueprint that the user may not open as the list shows it, and does not try to open it', async () => {
-		const { items, server } = await run(all('blueprint', { status: 'archived' }));
-		expect(items).toEqual([expect.objectContaining({ id: 'b3', title: 'Gone', can_read: false })]);
-		expect(server.reads).toEqual([]);
-	});
-
-	it('gives groups from their rows, with the ids and addresses a workflow knows', async () => {
-		const { items, server } = await run(all('group'));
-		expect(items[0]).toEqual({
-			id: 'gr1', name: 'Legal', description: 'Lawyers', logo: null, created_at: '2026-01-01', last_updated: '2026-01-02',
-			members: [101], guests: ['bo@example.com'],
+		server.fields = server.fields.filter((field) => field !== 'record');
+		await expect(run(all('process'), server)).rejects.toMatchObject({
+			httpCode: '422',
+			message: "Tallyfy refused this request: 'record' is not part of the query contract.",
 		});
 		expect(server.sent).toHaveLength(1);
 	});
+
+	it('leaves the message of any other refusal to n8n', async () => {
+		const server = new QueryServer(sample());
+		server.before = () => { throw new HttpFailure('403', 'no', { data: { message: 'Not yours' } }); };
+		await expect(run(all('process'), server)).rejects.toMatchObject({ httpCode: '403', message: expect.stringMatching(/^Forbidden/) });
+	});
+
+	it('stops when a row comes without its record', async () => {
+		const server = new QueryServer(sample());
+		server.tables['/runs'].record = (() => undefined) as never;
+		await expect(run(all('process'), server)).rejects.toThrow('Tallyfy gave this list without the whole items.');
+	});
 });
 
-describe('Tasks of one process are read together', () => {
-	/** `count` tasks in process `p1`, one of them hidden by a rule, then one in `p2` and one on its own. */
-	function tasksServer(count: number) {
-		const rows = [
-			...Array.from({ length: count }, (_, i) => task(`a${i + 1}`, { process: { id: 'p1' }, position: i + 1 })),
-			task('b1', { process: { id: 'p2' } }),
-			task('c1'),
-		];
+describe('Process > Get Tasks', () => {
+	it('gives every task in order, with the ones that a rule has hidden, as one item', async () => {
+		const rows = Array.from({ length: 120 }, (_, i) => task(`a${i + 1}`, { process: { id: 'p1' }, position: i + 1 }));
 		rows[1].status = 'auto-skipped';
-		return new QueryServer({
-			'/runs': {
-				rows: [process('p1'), process('p2')],
-				record: (row) => ({
-					...whole(row),
-					tasks: { data: rows.filter((one) => (one.process as IDataObject)?.id === row.id && one.status !== 'auto-skipped').map(whole) },
-				}),
-			},
-			'/tasks': { rows, record: whole, recordPath: taskPath },
+		const server = new QueryServer({
+			'/runs': { rows: [process('p1')], record: whole },
+			'/tasks': { rows: [task('b1', { process: { id: 'p2' } }), ...rows], record: whole },
 		});
-	}
-
-	it('five tasks or more take one read, and the hidden one is read by its id', async () => {
-		const { items, server } = await run(all('task'), tasksServer(5));
-		expect(ids(items)).toEqual(['a1', 'a2', 'a3', 'a4', 'a5', 'b1', 'c1']);
-		expect(items.every((item) => item.only_in_the_record === `all of ${item.id}`)).toBe(true);
-		expect(server.reads).toEqual(['/runs/p1', '/runs/p1/tasks/a2', '/runs/p2/tasks/b1', '/tasks/c1']);
-	});
-
-	it('four tasks are read one by one', async () => {
-		const { server } = await run(all('task'), tasksServer(4));
-		expect(server.reads).not.toContain('/runs/p1');
-		expect(server.reads).toHaveLength(6);
-	});
-
-	it('Process > Get Tasks gives every task in order, with the hidden ones, as one item', async () => {
-		const { items } = await run({ resource: 'process', operation: 'getTasks', processId: 'p1' }, tasksServer(120));
+		const { items } = await run({ resource: 'process', operation: 'getTasks', processId: 'p1' }, server);
 		expect(items).toHaveLength(1);
-		expect(ids(items[0].data as IDataObject[])).toEqual(Array.from({ length: 120 }, (_, i) => `a${i + 1}`));
+		const tasks = items[0].data as IDataObject[];
+		expect(tasks.map((item) => item.only_in_the_record)).toEqual(rows.map(({ id }) => `all of ${id}`));
 		expect((items[0].meta as IDataObject).pagination).toMatchObject({ total: 120, count: 120, current_page: 1, total_pages: 1 });
+		expect(server.sent).toHaveLength(3); // the process, and two pages of tasks
 	});
 
-	it('Process > Get Tasks reads an archived process too', async () => {
+	it('reads an archived process too', async () => {
 		const { items } = await run({ resource: 'process', operation: 'getTasks', processId: 'p4' });
 		expect(ids(items[0].data as IDataObject[])).toEqual(['t5']);
 	});
@@ -281,6 +270,15 @@ describe('A limited list stays one item with data and meta', () => {
 		const { items, server } = await run(limited('process', 500), manyProcesses(120));
 		expect(items[0].data).toHaveLength(100);
 		expect(server.queries('/runs')).toHaveLength(1);
+	});
+
+	it('users have it too', async () => {
+		const { items, server } = await run(limited('user', 1));
+		expect(items).toEqual([{
+			data: [{ id: 101, email: 'ana@example.com', only_in_the_record: 'all of 101' }],
+			meta: { pagination: { total: 2, count: 1, per_page: 1, current_page: 1, total_pages: 2, links: {} } },
+		}]);
+		expect(server.reads).toEqual([]);
 	});
 
 	it('tasks keep visible_tasks_total, which leaves out the ones that a rule has hidden', async () => {
@@ -369,7 +367,7 @@ describe('The Status filter (#63)', () => {
 		}
 	});
 
-	it.each(['guest', 'tag', 'group'])('%s ignores a Status and a Tags value that was saved', async (resource) => {
+	it.each(['guest', 'tag', 'group', 'user'])('%s ignores a Status and a Tags value that was saved', async (resource) => {
 		const { items } = await run(all(resource, { status: 'completed', tag: 'HR' }));
 		expect(items.length).toBeGreaterThan(0);
 	});
@@ -412,6 +410,8 @@ describe('Search', () => {
 		['a guest by the address', 'guest', 'bo+', ['1']],
 		['a tag by its name', 'tag', 'uk', [TAG.salesUk]],
 		['a group by its description', 'group', 'lawyer', ['gr1']],
+		['a user by the name', 'user', 'ek', [102]],
+		['a user by the address', 'user', 'ana@', [101]],
 	])('finds %s', async (_name, resource, q, expected) => {
 		expect(ids((await run(all(resource, { q }))).items)).toEqual(expected);
 	});
@@ -429,7 +429,7 @@ describe('Search', () => {
 
 	it('splits the ids of many processes over conditions that a filter takes', async () => {
 		const server = manyProcesses(250);
-		server.tables['/tasks'] = { rows: [task('t1', { process: { id: 'p0250' } })], record: whole, recordPath: taskPath };
+		server.tables['/tasks'] = { rows: [task('t1', { process: { id: 'p0250' } })], record: whole };
 		expect(ids((await run(all('task', { q: 'process' }), server)).items)).toEqual(['t1']);
 	});
 });
@@ -443,6 +443,8 @@ describe('Sort By', () => {
 		['task', '-name', ['t4', 't3', 't2', 't1']],
 		['tag', '-name', [TAG.salesUk, TAG.sales, TAG.hr]],
 		['group', 'name', ['gr2', 'gr1']],
+		['user', 'name', [102, 101]],
+		['user', '-created_at', [102, 101]],
 		// Tags have no date of a change, so the usual order stays.
 		['tag', '-updated_at', [TAG.hr, TAG.sales, TAG.salesUk]],
 	])('%s by %s', async (resource, sort, expected) => {
@@ -456,19 +458,20 @@ describe('The ID Finder keeps its answer', () => {
 		['findTaskId', 'task t2', { id: 't2', name: 'Task t2', type: 'Task' }],
 		['findBlueprintId', 'alpha', { id: 'b1', name: 'Alpha', type: 'Blueprint' }],
 		['findGroupId', 'legal', { id: 'gr1', name: 'Legal', type: 'Group' }],
-		// A number, and the e-mail address as the name, as before.
+		// A user's record has no `name`, so the name is the e-mail address, as before.
 		['findUserId', 'ito', { id: 101, name: 'ana@example.com', type: 'User' }],
 	])('%s', async (operation, searchTerm, expected) => {
-		const { items, server } = await run({ resource: 'idFinder', operation, searchTerm });
+		const { items } = await run({ resource: 'idFinder', operation, searchTerm });
 		expect(items).toEqual([expected]);
-		expect(server.reads).toEqual([]);
 	});
 
 	it('gives the first 10, and an empty list when nothing is found', async () => {
 		const found = await run({ resource: 'idFinder', operation: 'findProcessId', searchTerm: 'process' }, manyProcesses(30));
 		expect(found.items).toHaveLength(10);
 		const none = await run({ resource: 'idFinder', operation: 'findProcessId', searchTerm: 'no such name' });
-		expect(none.items).toEqual([expect.objectContaining({ data: [] })]);
+		expect(none.items).toEqual([
+			{ data: [], meta: { pagination: { total: 0, count: 0, per_page: 10, current_page: 1, total_pages: 1, links: {} } } },
+		]);
 	});
 });
 
@@ -487,26 +490,14 @@ describe('Blueprint > List Steps', () => {
 	});
 });
 
-describe('The API\'s limit of requests a minute', () => {
-	const waits = () => (sleep as jest.Mock).mock.calls.map(([time]) => time as number);
-
-	it('reads the first 100 records without a wait, and the ones after it 5 a second', async () => {
-		await run(all('process'), manyProcesses(100));
-		expect(waits()).toEqual([]);
-		await run(all('process'), manyProcesses(130));
-		expect(waits()).toHaveLength(6);
-		// The clock does not move here, so the last of 30 reads waits its turn: five batches of 5 at 200 ms.
-		expect(Math.max(...waits())).toBeGreaterThan(4500);
-		expect(Math.max(...waits())).toBeLessThanOrEqual(5000);
-	});
-
+describe('When the API cannot answer', () => {
 	it.each(['429', '500', '530', 'ECONNRESET', 'ECONNABORTED'])('waits and asks again after a %s', async (code) => {
-		const server = new QueryServer(sample());
+		const server = manyProcesses(150);
 		server.before = (_request, count) => {
-			if (count === 2) throw new HttpFailure(code, 'not now');
+			if (count === 2) throw new HttpFailure(code, 'not now'); // the second page
 		};
-		expect(ids((await run(all('process'), server)).items)).toEqual(['p1', 'p2', 'p3']);
-		expect(waits()).toEqual([20_000]);
+		expect((await run(all('process'), server)).items).toHaveLength(150);
+		expect((sleep as jest.Mock).mock.calls).toEqual([[20_000]]);
 	});
 
 	it('gives up after four tries', async () => {
@@ -522,5 +513,13 @@ describe('The API\'s limit of requests a minute', () => {
 		server.before = () => { throw new HttpFailure(code, 'no'); };
 		await expect(run(all('process'), server)).rejects.toThrow();
 		expect(server.sent).toHaveLength(1);
+	});
+
+	it('gives no short list when a later page fails', async () => {
+		const server = manyProcesses(150);
+		server.before = (_request, count) => {
+			if (count === 2) throw new HttpFailure('403', 'not yours');
+		};
+		await expect(run(all('process'), server)).rejects.toMatchObject({ httpCode: '403' });
 	});
 });

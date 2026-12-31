@@ -51,7 +51,7 @@ const record = (row: IDataObject) => ({ id: row.id, prerun: [`answers of ${row.i
 function polling(event: string, data: { runs?: IDataObject[]; tasks?: IDataObject[] }, params: IDataObject = {}, staticData: IDataObject = {}) {
 	const server = new QueryServer({
 		'/runs': { rows: data.runs ?? [], record },
-		'/tasks': { rows: data.tasks ?? [], record, recordPath: (row) => `/runs/P1/tasks/${row.id}` },
+		'/tasks': { rows: data.tasks ?? [], record },
 	});
 	const poll = async (mode = 'trigger'): Promise<unknown[]> => {
 		const { ctx } = createContextMock({
@@ -73,7 +73,23 @@ describe('TallyfyTrigger - polling for processes and completed tasks', () => {
 		runs.push(launched('3', '11:00'));
 		expect(await poll()).toEqual(['3']);
 		expect(await poll()).toEqual([]);
-		expect(server.reads).toEqual(['/runs/3']); // only the new one is read whole
+		// A poll looks at ids and dates. Only the new one is asked for whole, in one more query.
+		const whole = { column: 'id', operator: 'in', value: ['3'] };
+		expect(server.sent.map(({ body }) => (body?.record ? body.filter : body?.columns))).toEqual([
+			['started_at'], ['started_at'], whole, ['started_at'],
+		]);
+	});
+
+	it('leaves out one that was deleted between the poll and its record', async () => {
+		const runs = [launched('1', '09:00')];
+		const { poll, server } = polling('processLaunched', { runs });
+		await poll();
+		runs.push(launched('2', '10:00'), launched('3', '11:00'), launched('4', '12:00'));
+		server.tables['/runs'].record = (row) => (row.id === '2' ? null : record(row));
+		server.before = ({ body }) => {
+			if (body?.record) runs.splice(3, 1); // 4 is gone from the list, and 2 from under it
+		};
+		expect(await poll()).toEqual(['3']);
 	});
 
 	it('starts with the whole record, newest first', async () => {
@@ -130,8 +146,8 @@ describe('TallyfyTrigger - polling for processes and completed tasks', () => {
 		const { poll, server, staticData } = polling('processLaunched', { runs });
 		await poll();
 		runs.push(launched('2', '10:00'));
-		server.before = ({ method }) => {
-			if (method === 'GET') throw new HttpFailure('500', 'down for a moment');
+		server.before = ({ body }) => {
+			if (body?.record) throw new HttpFailure('500', 'down for a moment');
 		};
 		await expect(poll()).rejects.toMatchObject({ httpCode: '500' });
 		expect(staticData.seen_processLaunched_runs_all).toEqual(['1']);
@@ -195,9 +211,10 @@ describe('TallyfyTrigger - polling goes on from the state that 1.4.2 stored', ()
 
 	it('does not start for an older item that moves up when a newer one leaves the list', async () => {
 		const runs = [launched('1', '08:00'), launched('2', '09:00'), launched('3', '10:00')];
-		const { poll, staticData } = polling('processLaunched', { runs }, { limit: 2 }, { seen_processLaunched_runs_all: ['3', '2'] });
+		const { poll, staticData, server } = polling('processLaunched', { runs }, { limit: 2 }, { seen_processLaunched_runs_all: ['3', '2'] });
 		runs[2].archived = true;
 		expect(await poll()).toEqual([]);
+		expect(server.sent).toHaveLength(1); // nothing to ask for whole
 		expect(staticData.seen_processLaunched_runs_all).toEqual(['1', '3', '2']); // it counts as seen from now on
 		runs.push(launched('4', '11:00'));
 		expect(await poll()).toEqual(['4']);

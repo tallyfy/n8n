@@ -12,6 +12,7 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
+import { apiErrorText } from '../shared/http';
 import { PROCESSES, TASKS, TallyfyLists, statusIn } from '../shared/TallyfyLists';
 import type { List, SendRequest } from '../shared/TallyfyLists';
 
@@ -108,34 +109,6 @@ function isForbidden(error: unknown): boolean {
 // never disagree with the description.
 function defaultMode(typeVersion: number | undefined): string {
 	return typeof typeVersion === 'number' && typeVersion >= 2 ? 'webhook' : 'polling';
-}
-
-// The text Tallyfy sent with a failed request. n8n wraps the HTTP client's error in a NodeApiError
-// and keeps the original as `cause`, so the body is at cause.response.data. api-v2 answers the
-// add-watcher 403s with a bare sentence (text/html), which NodeApiError does not lift into its
-// message, so read the body itself. Returns '' when there is no short, readable body, such as an
-// HTML error page from a proxy.
-function apiErrorText(error: unknown): string {
-	if (!error || typeof error !== 'object') return '';
-	const e = error as IDataObject;
-	const cause = (e.cause as IDataObject) || {};
-	const causeResponse = (cause.response as IDataObject) || {};
-	const response = e.response;
-	const responseObject = response && typeof response === 'object' ? (response as IDataObject) : {};
-	const context = (e.context as IDataObject) || {};
-	const candidates: unknown[] = [causeResponse.data, responseObject.data, response, context.data];
-	for (const candidate of candidates) {
-		let text = '';
-		if (typeof candidate === 'string') {
-			text = candidate;
-		} else if (candidate && typeof candidate === 'object') {
-			const message = (candidate as IDataObject).message;
-			if (typeof message === 'string') text = message;
-		}
-		text = text.trim();
-		if (text && text.length <= 300 && !text.startsWith('<')) return text;
-	}
-	return '';
 }
 
 export class TallyfyTrigger implements INodeType {
@@ -610,8 +583,8 @@ export class TallyfyTrigger implements INodeType {
 		let items: IDataObject[] = [];
 		let dedupScope = '';
 		let commentsOf: string | undefined; // the process or the blueprint
-		// A process or a task comes as a row with its id and this date. The whole of it is read by its
-		// id, and only when the trigger starts for it.
+		// A process or a task comes as a row with its id and this date. The trigger asks for the whole
+		// items once more, and only for the ones it starts for.
 		let source: { list: List; dateColumn: string } | undefined;
 
 		if (event === 'processLaunched') {

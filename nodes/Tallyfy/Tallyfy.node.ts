@@ -4662,20 +4662,8 @@ export class Tallyfy implements INodeType {
 					}
 					
 					if (operation === 'getAll') {
-						// A query row has no column for some fields of a member, such as the date format,
-						// and only an administrator may read every member by id. So this one is a GET.
-						endpoint = `/organizations/${organizationId}/users`;
-						method = 'GET';
-						
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as IDataObject;
-						
-						if (filters.q) qs.q = filters.q;
-						if (filters.sort) qs.sort = filters.sort;
-						
-						if (!returnAll) {
-							qs.limit = this.getNodeParameter('limit', i);
-						}
+						responseData = await getMany(MEMBERS, i);
+						skipGenericRequest = true;
 					}
 					
 					if (operation === 'get') {

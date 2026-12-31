@@ -1,20 +1,19 @@
 import type { IDataObject, IHttpRequestOptions } from 'n8n-workflow';
 
 /**
- * A small Tallyfy for the lists: `POST {list}/query` over rows in memory, and the reads by id that
- * follow. It keeps the parts of the contract that a list depends on: 25 rows a page and at most
+ * A small Tallyfy for the lists: `POST {list}/query` over rows in memory, and the read of one item
+ * by its id. It keeps the parts of the contract that a list depends on: 50 rows a page and at most
  * 100, a cursor that works only with the query it came from, archived rows left out until the
- * filter names them, and an error for a query that the API refuses.
+ * filter names them, the whole record of a row only when the query asks for it, and an error for a
+ * query that the API refuses.
  */
 
 const BASE = 'https://go.tallyfy.com/api/organizations/ORG123';
 
-/** A list: what a row can show, and the whole record behind it. */
+/** A list: what a row can show, and the whole record behind it, which is null when the item is gone. */
 export interface Table {
 	rows: IDataObject[];
-	record?: (row: IDataObject) => IDataObject;
-	/** A row's own path, when it is not `/{list}/{id}`. */
-	recordPath?: (row: IDataObject) => string;
+	record: (row: IDataObject) => IDataObject | null;
 }
 
 export interface Sent {
@@ -25,7 +24,7 @@ export interface Sent {
 }
 
 export class HttpFailure extends Error {
-	constructor(readonly httpCode: string, message: string) {
+	constructor(readonly httpCode: string, message: string, readonly response?: IDataObject) {
 		super(message);
 	}
 }
@@ -65,6 +64,9 @@ export class QueryServer {
 	/** Runs before each request, to change the data or to refuse the request. */
 	before: (request: Sent, count: number) => void = () => undefined;
 
+	/** The fields that a query takes. An API that does not know one of them refuses the query. */
+	fields = ['v', 'columns', 'filter', 'sort', 'search', 'cursor', 'page_size', 'count', 'record'];
+
 	constructor(readonly tables: Record<string, Table>) {}
 
 	/** Hand this to createContextMock as `httpImpl`. */
@@ -95,18 +97,23 @@ export class QueryServer {
 			return this.query(this.tables[path.replace('/query', '')], body as IDataObject);
 		}
 		for (const [listPath, table] of Object.entries(this.tables)) {
-			const row = table.rows.find((one) => (table.recordPath?.(one) ?? `${listPath}/${one.id}`) === path);
-			if (!row || !table.record) continue;
-			const record = table.record(row);
-			// Tasks and steps come with their process or blueprint only when asked for.
-			for (const part of ['tasks', 'steps']) if (qs?.with !== part) delete record[part];
+			const row = table.rows.find((one) => `${listPath}/${one.id}` === path);
+			const record = row && table.record(row);
+			if (!record) continue;
+			// Steps come with their blueprint only when asked for.
+			if (qs?.with !== 'steps') delete record.steps;
 			return { data: record };
 		}
 		throw new HttpFailure('404', `nothing at ${method} ${path}`);
 	}
 
 	private query(table: Table, body: IDataObject): IDataObject {
-		const size = (body.page_size ?? 25) as number;
+		const unknown = Object.keys(body).find((field) => !this.fields.includes(field));
+		if (unknown) {
+			const detail = `'${unknown}' is not part of the query contract.`;
+			throw new HttpFailure('422', 'Request failed with status code 422', { data: { title: 'Unknown field', detail } });
+		}
+		const size = (body.page_size ?? 50) as number;
 		const conditions = conditionsOf(body.filter as IDataObject);
 		const sort = (body.sort ?? []) as IDataObject[];
 		const columns = body.columns as string[];
@@ -118,7 +125,7 @@ export class QueryServer {
 		if (conditions.length > 50) throw new HttpFailure('422', 'more than 50 conditions');
 		for (const { operator, value } of conditions) {
 			if (!OPERATORS[operator as string]) throw new HttpFailure('422', `unknown operator ${operator}`);
-			if (Array.isArray(value) && value.length > 100) throw new HttpFailure('422', 'more than 100 values');
+			if (Array.isArray(value) && (value.length < 1 || value.length > 100)) throw new HttpFailure('422', 'not 1 to 100 values');
 		}
 
 		const { cursor, count, ...question } = body;
@@ -139,7 +146,10 @@ export class QueryServer {
 		const page = found.slice(from, from + size);
 		const hasMore = from + size < found.length;
 		return {
-			data: page.map((row) => Object.fromEntries(['id', ...columns].map((column) => [column, row[column] ?? null]))),
+			data: page.map((row) => ({
+				...Object.fromEntries(['id', ...columns].map((column) => [column, row[column] ?? null])),
+				...(body.record && { record: table.record(row) }),
+			})),
 			meta: {
 				hasMore,
 				nextCursor: hasMore ? JSON.stringify([from + size, asked]) : null,

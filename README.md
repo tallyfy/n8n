@@ -188,9 +188,7 @@ Where the table says no, the node stops with an error that names the statuses yo
 
 **Tags** takes names or IDs, separated by commas. A process needs all of the tags. A blueprint needs one of them, and its name has to be complete. A task is found by one tag that has every name in it, so a part of a name is enough.
 
-**Sort By** works on blueprints, processes, tasks, guests, groups and tags. Tasks, guests and tags have no date of their last change, so **Updated Date** leaves them in their usual order. Users, and the tasks of one member, always come in their usual order.
-
-Long lists take time. A list gives a short row for each item, and the node then reads the items one by one, because only the whole item has fields such as the kickoff answers. The first 100 take up to 10 seconds. After those the node reads 5 a second, so 1,000 processes take about 3 minutes. Tasks of the same process come together and are faster. Use **Limit**, **Status**, **Tags** or **Search** when you don't need all of them.
+**Sort By** works on blueprints, processes, tasks, guests, groups, tags and users. Tasks, guests, tags and users have no date of their last change, so **Updated Date** leaves them in their usual order. The tasks of one member always come in their usual order.
 
 ### Error Handling
 
@@ -243,7 +241,7 @@ Releases are published by GitHub Actions using npm trusted publishing (OIDC), wi
 
 ## API Rate Limits
 
-Tallyfy takes [600 requests a minute](https://tallyfy.com/products/pro/integrations/open-api/#rate-limits) from each user. **Get Many** on blueprints, processes, tasks, guests, groups and tags stays under that, and so does **Get Tasks**. When Tallyfy answers that there were too many requests, or fails to answer, they wait 20 seconds and ask again, up to three times. The trigger in Polling mode does that too. The other operations, **Get Many** on users and folders among them, give you that answer as an error, so add delays between large bulk operations if you hit it.
+Tallyfy takes [600 requests a minute](https://tallyfy.com/products/pro/integrations/open-api/#rate-limits) from each user. **Return All** takes one request for each 100 items. When Tallyfy answers that there were too many requests, or fails to answer, **Get Many** and **Get Tasks** wait 20 seconds and ask again, up to three times. The trigger in Polling mode does that too. The other operations give you that answer as an error, and so do the lists of folders, scheduled jobs and one member's tasks. Add delays between large bulk operations if you hit it.
 
 ## Support
 
