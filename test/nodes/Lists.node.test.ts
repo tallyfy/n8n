@@ -272,6 +272,15 @@ describe('A limited list stays one item with data and meta', () => {
 		expect(server.queries('/runs')).toHaveLength(1);
 	});
 
+	// An expression can give anything. Tallyfy took a list's own number of items for no number, never 1.
+	it.each([
+		[null, 50], ['', 50], [undefined, 50], [0, 50], ['many', 50], [-5, 5], ['7', 7], [2.7, 2],
+	])('a Limit of %p is %s items', async (limit, size) => {
+		const { items } = await run(limited('process', limit as number), manyProcesses(120));
+		expect(items[0].data).toHaveLength(size);
+		expect((items[0].meta as IDataObject).pagination).toMatchObject({ per_page: size, total: 120 });
+	});
+
 	it('users have it too', async () => {
 		const { items, server } = await run(limited('user', 1));
 		expect(items).toEqual([{
@@ -342,9 +351,15 @@ describe('The Status filter (#63)', () => {
 		['getMyTasks', 'active', 'active'],
 		['getMyTasks', 'completed', 'complete'],
 		['getMyTasks', 'issue', 'has_problem'],
+		['getMyTasks', 'archived', 'archived'], // Tallyfy finds none, as before
+		['getMyTasks', 'complete', 'complete'],
+		['getMyTasks', 'due-soon', 'due_soon'],
+		['getMyTasks', 'overdue, completed', 'overdue,complete'],
 		['getUserTasks', 'active', 'active'],
 		['getUserTasks', 'completed', 'complete'],
 		['getUserTasks', 'issue', 'has_problem'],
+		['getUserTasks', 'archived', 'archived'],
+		['getUserTasks', 'all', 'all'],
 	])('%s sends %s as %s', async (operation, status, sent) => {
 		const { ctx, httpMock } = createContextMock({
 			params: { resource: 'task', operation, userId: 'U1', returnAll: false, limit: 5, filters: { status } },
@@ -357,11 +372,11 @@ describe('The Status filter (#63)', () => {
 	it.each([
 		['process', 'getAll', 'draft', 'Processes have no status "draft". Choose one of: active, archived, completed, issue.'],
 		['task', 'getAll', 'draft', 'Tasks have no status "draft"'],
-		['blueprint', 'getAll', 'issue', 'Blueprints have no status "issue"'],
 		['process', 'getAll', 'no-such-status', 'Processes have no status "no-such-status"'],
-		['task', 'getMyTasks', 'archived', 'A member\'s tasks have no status "archived"'],
+		['task', 'getMyTasks', 'draft', 'A member\'s tasks have no status "draft"'],
+		['task', 'getMyTasks', 'overdue,draft', 'A member\'s tasks have no status "draft"'],
 		['task', 'getUserTasks', 'draft', 'A member\'s tasks have no status "draft"'],
-		['task', 'getGuestTasks', 'archived', 'A guest\'s tasks have no status "archived"'],
+		['task', 'getGuestTasks', 'draft', 'A guest\'s tasks have no status "draft"'],
 	])('%s %s says so when it has no status "%s", and asks for nothing', async (resource, operation, status, message) => {
 		const server = new QueryServer(sample());
 		const params = { ...all(resource, { status }, operation), guestId: 'G1', userId: 'U1' };
@@ -384,9 +399,11 @@ describe('The Status filter (#63)', () => {
 			expect(load(resource).filters).toEqual({ q: 'Ana', status: 'completed', tag: 'HR' });
 		}
 		// These lists have no status and no tags to filter by, so n8n does not offer either there.
-		for (const resource of ['guest', 'tag', 'group', 'user']) {
+		for (const resource of ['guest', 'group', 'user']) {
 			expect(load(resource).filters).toEqual({ q: 'Ana' });
 		}
+		// n8n leaves out a value that it does not offer, and an expression can hold a status that tags have.
+		expect(load('tag').filters).toEqual({ q: 'Ana', status: 'completed' });
 		// The tasks of one person have a status, but Tallyfy can't filter them by tags.
 		for (const operation of ['getGuestTasks', 'getMyTasks']) {
 			expect(load('task', operation).filters).toEqual({ q: 'Ana', status: 'completed' });
@@ -469,13 +486,219 @@ describe('Search', () => {
 		expect(ids((await run(all('task', { q: 'process' }), server)).items)).toEqual(['t1']);
 	});
 
-	it('leaves the search to the API when more processes have the text than a filter takes', async () => {
+	it.each([
+		['the count says so', 1, (count: number) => ({ count, countIsEstimate: false, countIsAtLeast: false })],
+		['the count says that there are at least so many', 1, () => ({ count: 4_100, countIsEstimate: false, countIsAtLeast: true })],
+		['the pages show it, without a count', 41, () => ({ count: null, countIsEstimate: null, countIsAtLeast: null })],
+		['the pages show it, when the count is a guess', 41, () => ({ count: 9_000, countIsEstimate: true, countIsAtLeast: false })],
+	])('leaves the search to the API when more processes have the text than a filter takes: %s', async (_how, pages, counted) => {
 		const server = manyProcesses(4_200);
+		server.counted = counted;
 		const inProcess = { process: { id: 'p4200', label: 'Process p4200' } };
 		server.tables['/tasks'] = { rows: [task('t1', { description: 'Close the process' }), task('t2'), task('t3', inProcess)], record: whole };
 		expect(ids((await run(all('task', { q: 'process' }), server)).items)).toEqual(['t1', 't3']);
-		expect(server.queries('/runs')).toHaveLength(41); // and does not read them to the end
+		expect(server.queries('/runs')).toHaveLength(pages); // and does not read them to the end
+		expect(server.queries('/runs').map((page) => page.count).filter(Boolean)).toEqual(['exact']); // once, on the first page
 		expect(server.queries('/tasks')).toEqual([expect.objectContaining({ search: 'process' })]);
+	});
+
+	it.each([
+		['the count is right', (count: number) => ({ count, countIsEstimate: false, countIsAtLeast: false })],
+		['the count is a guess that is much too high', () => ({ count: 9_000, countIsEstimate: true, countIsAtLeast: false })],
+	])('reads every process with the text when a filter takes them: %s', async (_how, counted) => {
+		const server = manyProcesses(4_000);
+		server.counted = counted;
+		const inProcess = { process: { id: 'p4000', label: 'Process p4000' } };
+		server.tables['/tasks'] = { rows: [task('t1', { description: 'Close the process' }), task('t3', inProcess)], record: whole };
+		expect(ids((await run(all('task', { q: 'process' }), server)).items)).toEqual(['t3']);
+		expect(server.queries('/runs')).toHaveLength(40);
+	});
+});
+
+/** Lists in which each word of the API finds something of its own. */
+function words(): Record<string, Table> {
+	const visible = ['active', 'active_visible'];
+	const late = { deadline: '2026-01-02T00:00:00Z' };
+	const rows = [
+		task('late', { ...late, state: [...visible, 'overdue'], position: 3, started_at: '2026-01-03' }),
+		task('done', {
+			status: 'completed', state: [], completed_at: '2026-01-05T00:00:00Z', created_at: '2026-01-02T00:00:00Z', position: 2,
+		}),
+		task('soon', { state: [...visible, 'on_time', 'due_soon'], deadline: '2026-02-01T00:00:00Z', created_at: '2026-01-02T00:00:00Z' }),
+		task('hidden', { status: 'auto-skipped', state: ['active'], position: 5, top_secret: true }),
+		task('quiet', { ...late, status: 'in-progress', state: visible, position: 1, title: 'A quiet one' }),
+		task('trouble', { state: visible, has_problem: true, problems_count: 2, improvements_count: 1, position: 4 }),
+		task('put-away', { archived: true, position: 6 }),
+	].map((row) => ({ problems_count: 0, improvements_count: 0, deadline: null, started_at: null, top_secret: false, ...row }));
+	// A guest's tasks have no column for these, and never an archived task.
+	const ofGuest = rows.slice(0, -1).map((row) =>
+		Object.fromEntries(Object.entries(row).filter(([column]) => !['archived', 'top_secret'].includes(column))));
+	const runs = [
+		process('late', { overdue: true, due: '2026-01-02', type: 'form' }),
+		process('done', { status: 'complete', improvements_count: 1, started_at: '2026-01-02T00:00:00Z', type: 'document' }),
+		process('issue', { status: 'issue', starred: true, started_at: '2026-01-03T00:00:00Z', due: '2026-01-01' }),
+		process('problem', { status: 'problem', started_at: '2026-01-04T00:00:00Z', type: 'procedure' }),
+	].map((row) => ({ overdue: false, starred: false, improvements_count: 0, due: null, type: null, ...row }));
+	const templates = [
+		blueprint('b1', { status: 'started', processes_count: 1, title: 'C' }),
+		blueprint('b2', { status: 'in_progress', processes_count: 9, last_updated: '2026-01-02T00:00:00Z', title: 'B' }),
+		blueprint('b3', { status: 'almost_completed', processes_count: 5, last_updated: '2026-01-03T00:00:00Z', title: 'A' }),
+		blueprint('b4', { status: 'completed', processes_count: 0, is_pinned: true, title: 'D' }),
+	];
+	const nothing = { auto_generated: false, active_templates: 0, active_processes: 0, archived_processes: 0, archived_templates: 0, color: null };
+	const tags = [
+		{ id: 'form', title: 'form', active_templates: 2, color: '#0' },
+		{ id: 'from', title: 'from:B1', auto_generated: true, active_processes: 3 },
+		{ id: 'task', title: 'task:T1', auto_generated: true, archived_processes: 1, archived_templates: 4 },
+		{ id: 'step', title: 'step:S1', auto_generated: true, active_processes: 5 },
+	].map((row, i) => ({ ...nothing, created_at: `2026-01-0${i + 1}`, ...row }));
+	const people = [
+		{ id: '1', name: 'Cy', email: 'b@example.com', role: 'light', created_at: '2026-01-02', last_accessed_at: '2026-01-03' },
+		{ id: '2', name: 'Al', email: 'c@example.com', role: 'admin', created_at: '2026-01-03', last_accessed_at: null },
+		{ id: '3', name: 'Bo', email: 'a@example.com', role: 'standard', created_at: '2026-01-01', last_accessed_at: '2026-01-04' },
+	];
+	const list = (from: IDataObject[]): Table => ({ rows: from, record: whole });
+	return {
+		'/runs': list(runs), '/checklists': list(templates), '/tags': list(tags), '/users': list(people), '/guests': list(people),
+		'/tasks': list(rows), '/guests/G1/tasks': list(ofGuest),
+	};
+}
+
+// An expression can give any text, and 1.4.2 sent it to Tallyfy as it was. So the words that
+// Tallyfy's API has for a status and an order go on working, and give what they gave.
+describe('A word of the API in Status', () => {
+	const open = ['hidden', 'late', 'quiet', 'soon', 'trouble'];
+	const everyTask = ['done', ...open];
+	it.each([
+		['complete', ['done']],
+		['incomplete', open],
+		['active_visible', ['late', 'quiet', 'soon', 'trouble']],
+		['not-started', ['late', 'soon', 'trouble']],
+		['inprogress', ['quiet']],
+		['auto-skipped', ['done', 'late', 'quiet', 'soon', 'trouble']], // every other one
+		['hasproblem', ['trouble']],
+		['has_improvement', ['trouble']],
+		['overdue', ['late']],
+		['stalled', ['quiet']],
+		['due_date_passed', ['late', 'quiet']],
+		['due_soon', ['soon']],
+		['dueSoon', ['soon']],
+		['on_time', ['soon']],
+		['all', everyTask],
+		['overdue, complete', ['done', 'late']], // one of them
+		['all,complete', everyTask],
+	])('task: %s', async (status, expected) => {
+		for (const params of [all('task', { status }), all('task', { status }, 'getGuestTasks', { guestId: 'G1' })]) {
+			const { items } = await run(params, new QueryServer(words()));
+			expect(ids(items).sort()).toEqual([...expected].sort());
+		}
+	});
+
+	it.each([
+		['process', 'complete', ['done']],
+		['process', 'Complete', ['done']],
+		['process', 'problem', ['issue', 'problem']],
+		['process', 'improvement', ['done']],
+		['process', 'delayed', ['late']],
+		['process', 'starred', ['issue']],
+		['process', 'issue,starred', ['issue']], // all of them
+		['process', 'complete,starred', []],
+		['blueprint', 'started', ['b1']],
+		['blueprint', 'in_progress', ['b2']],
+		['blueprint', 'almost_completed', ['b3']],
+		['blueprint', 'completed,started', ['b4', 'b1']], // one of them
+		['blueprint', 'issue', []], // a stored option: 1.4.2 gave no blueprint for it
+		['blueprint', 'no-such-status', []],
+		['blueprint', 'issue,started', ['b1']],
+		['blueprint', 'issue,no-such-status', []],
+		['tag', 'autoGenerated', ['from', 'task', 'step']],
+		['tag', 'withoutAutoProcessTags', ['form']],
+		['tag', 'special', ['form']],
+		['tag', 'activeTemplates', ['form']],
+		['tag', 'activeProcesses', ['from', 'step']],
+		['tag', 'archivedProcesses', ['task']],
+		['tag', 'autoGenerated,activeProcesses', ['from', 'step']],
+		['tag', 'draft', ['form', 'from', 'task', 'step']], // a stored option: 1.4.2 gave every tag for it
+		['tag', 'draft,completed', ['form', 'from', 'task', 'step']],
+		['tag', 'active,special', ['form']],
+		['guest', 'complete', ['1', '2', '3']],
+	])('%s: %s', async (resource, status, expected) => {
+		expect(ids((await run(all(resource, { status }), new QueryServer(words()))).items)).toEqual(expected);
+	});
+
+	it('gives an empty list for the archived tasks of a guest, as before, with their meta', async () => {
+		const params = { ...all('task', { status: 'archived' }, 'getGuestTasks', { guestId: 'G1' }) };
+		expect((await run(params, new QueryServer(words()))).items).toEqual([]);
+		const { items } = await run({ ...params, returnAll: false, limit: 5 }, new QueryServer(words()));
+		expect(items).toMatchObject([{ data: [], meta: { pagination: { total: 0, per_page: 5 }, visible_tasks_total: 4 } }]);
+	});
+
+	it('names the options, not the words, when it has no such status', async () => {
+		await expect(run(all('process', { status: 'complete,nonsense' }))).rejects.toThrow(
+			/^Processes have no status "nonsense"\. Choose one of: active, archived, completed, issue\.$/,
+		);
+		await expect(run(all('process', { status: 1 }))).rejects.toThrow('Processes have no status "1"');
+	});
+
+	it.each(['archivedTemplates', 'nonsense'])('names the words that tags have for %s, because no option is one', async (status) => {
+		await expect(run(all('tag', { status }))).rejects.toThrow(
+			`Tags have no status "${status}". Choose one of: special, auto_generated, without_auto_process_tags, active_templates, active_processes, archived_processes.`,
+		);
+	});
+});
+
+describe('A word of the API in Sort By', () => {
+	it.each([
+		['task', 'newest', ['soon', 'done', 'quiet', 'late', 'trouble', 'hidden']],
+		['task', '-newest', ['soon', 'done', 'quiet', 'late', 'trouble', 'hidden']], // it has one direction
+		['task', 'completed_newest', ['done', 'quiet', 'soon', 'late', 'trouble', 'hidden']],
+		['task', 'deadline', ['quiet', 'late', 'soon', 'done', 'trouble', 'hidden']],
+		['task', '-deadline', ['soon', 'quiet', 'late', 'done', 'trouble', 'hidden']],
+		['task', '-delayed', ['quiet', 'late', 'soon', 'done', 'trouble', 'hidden']],
+		['task', '-problems', ['trouble', 'done', 'hidden', 'late', 'quiet', 'soon']],
+		['task', 'title', ['quiet', 'done', 'hidden', 'late', 'soon', 'trouble']],
+		['task', 'status', ['hidden', 'done', 'quiet', 'late', 'soon', 'trouble']],
+		['task', '-position', ['hidden', 'trouble', 'late', 'done', 'quiet', 'soon']],
+		['task', 'started_at', ['late', 'done', 'hidden', 'quiet', 'soon', 'trouble']],
+		['task', '-top_secret', ['hidden', 'done', 'late', 'quiet', 'soon', 'trouble']],
+		['task', 'status, -newest, deadline', ['hidden', 'done', 'quiet', 'soon', 'late', 'trouble']],
+		['process', 'due_date', ['issue', 'late', 'done', 'problem']],
+		['process', '-due-date', ['issue', 'late', 'done', 'problem']], // it has one direction
+		['process', 'type', ['done', 'late', 'problem', 'issue']],
+		['blueprint', 'title', ['b4', 'b3', 'b2', 'b1']], // pinned ones first
+		['blueprint', 'updated', ['b4', 'b3', 'b2', 'b1']], // the newest change first
+		['blueprint', '-updated', ['b4', 'b1', 'b2', 'b3']],
+		['blueprint', 'popular', ['b4', 'b2', 'b3', 'b1']], // the most processes first
+		['guest', '-created', ['2', '1', '3']],
+		['guest', 'last_accessed_at', ['1', '3', '2']],
+		['guest', 'email', ['3', '1', '2']],
+		['tag', 'title', ['form', 'from', 'step', 'task']],
+		['tag', '-color', ['form', 'from', 'step', 'task']],
+		['tag', '-auto_generated', ['from', 'step', 'task', 'form']],
+		['tag', '-active_processes', ['step', 'from', 'form', 'task']],
+		['tag', '-active_templates', ['form', 'from', 'task', 'step']],
+		['tag', '-archived_processes', ['task', 'form', 'from', 'step']],
+		['tag', '-archived_templates', ['task', 'form', 'from', 'step']],
+		['user', 'first_name', ['2', '3', '1']],
+		['user', 'role', ['2', '1', '3']],
+		['user', '-created', ['2', '1', '3']],
+		['user', '-email', ['2', '1', '3']],
+		['user', '-last_accessed_at', ['3', '1', '2']],
+	])('%s: %s', async (resource, sort, expected) => {
+		expect(ids((await run(all(resource, { sort }), new QueryServer(words()))).items)).toEqual(expected);
+	});
+
+	it('gives the tasks of a guest the same orders', async () => {
+		const params = all('task', { sort: 'newest' }, 'getGuestTasks', { guestId: 'G1' });
+		expect(ids((await run(params, new QueryServer(words()))).items)).toEqual(['soon', 'done', 'quiet', 'late', 'trouble', 'hidden']);
+	});
+
+	it.each([1, 'nonsense', ','])('leaves the usual order for %p, as before', async (sort) => {
+		const server = new QueryServer({ ...sample(), ...words() });
+		for (const resource of ['process', 'blueprint', 'task', 'guest', 'tag', 'group', 'user']) {
+			const usual = await run(all(resource), server);
+			expect(ids((await run(all(resource, { sort }), server)).items)).toEqual(ids(usual.items));
+		}
 	});
 });
 

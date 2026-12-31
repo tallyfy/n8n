@@ -12,8 +12,8 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
-import { apiErrorText } from '../shared/http';
-import { PROCESSES, TASKS, TallyfyLists, sizeOf, statusIn } from '../shared/TallyfyLists';
+import { apiErrorText, httpStatusOf } from '../shared/http';
+import { PROCESSES, TASKS, TASK_COMPLETED, TallyfyLists, sizeOf } from '../shared/TallyfyLists';
 import type { List, SendRequest } from '../shared/TallyfyLists';
 
 /** The processes that were launched from one blueprint. */
@@ -88,17 +88,6 @@ async function tallyfyApiRequest(
 		'tallyfyApi',
 		options,
 	)) as IDataObject;
-}
-
-// httpRequestWithAuthentication wraps a non-2xx response as a NodeApiError with `httpCode`
-// set; raw transport errors carry statusCode / response.status. Check the reliable numeric
-// fields rather than string-matching the message (which could false-positive on "403").
-function isForbidden(error: unknown): boolean {
-	if (!error || typeof error !== 'object') return false;
-	const e = error as IDataObject;
-	const response = (e.response as IDataObject) || {};
-	const codes = [e.httpCode, e.statusCode, e.status, response.status, response.statusCode];
-	return codes.some((code) => code !== undefined && String(code) === '403');
 }
 
 // Mode's default depends on the node version (#59, owner decision 2026-10-23). n8n stores a
@@ -467,7 +456,7 @@ export class TallyfyTrigger implements INodeType {
 					}
 					return true;
 				} catch (error) {
-					if (isForbidden(error)) {
+					if (httpStatusOf(error) === 403) {
 						// api-v2 refuses an organization-wide watcher with more than one 403. Only one of
 						// them is about admin rights. Any other, such as "The object you want to watch does
 						// not exist." when the organization ID no longer resolves, reaches the user in
@@ -557,7 +546,7 @@ export class TallyfyTrigger implements INodeType {
 		const organizationId = credentials.organizationId as string;
 
 		const event = this.getNodeParameter('event') as string;
-		const limit = sizeOf(this.getNodeParameter('limit', 50) as number);
+		const limit = sizeOf(this.getNodeParameter('limit', 50));
 		const staticData = this.getWorkflowStaticData('node') as IDataObject;
 		const isManual = this.getMode() === 'manual';
 
@@ -594,7 +583,7 @@ export class TallyfyTrigger implements INodeType {
 			dedupScope = `runs_${checklistId || 'all'}`;
 		} else if (event === 'taskCompleted') {
 			source = { list: TASKS, dateColumn: 'completed_at' };
-			items = await lists.newest(TASKS, 'completed_at', limit, statusIn(TASKS, 'completed'));
+			items = await lists.newest(TASKS, 'completed_at', limit, TASK_COMPLETED);
 			dedupScope = 'tasks_completed';
 		} else if (event === 'taskAssigned') {
 			// The organization's task list has no `assignee` filter, so `assignee=me`, sent until

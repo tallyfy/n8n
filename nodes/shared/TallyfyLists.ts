@@ -14,6 +14,7 @@ import { apiErrorText, connectionBroke, httpStatusOf } from './http';
  */
 
 const PAGE_SIZE = 100; // the most rows one page gives
+const DEFAULT_LIMIT = 50; // what the node and the trigger offer
 const FOUND_BY_NAME = 10; // the most the ID Finder gives
 const RETRY_WAIT = 20_000; // requests are counted by the minute, so four tries outlast a full one
 const TRIES = 4;
@@ -50,11 +51,17 @@ interface Query {
 	count?: boolean;
 }
 
-/** The node's Filters as a query, and the rows `meta.visible_tasks_total` counts with them. */
+/** The node's Filters as a query, and the rows `meta.visible_tasks_total` counts with them. Without a query there are none. */
 interface Asked {
-	query: Query;
+	query?: Query;
 	visible?: IDataObject;
 }
+
+/** What a Status asks for: the rows that meet a condition, every row, or no row at all. */
+type Status = IDataObject | 'every' | 'none';
+
+/** What a Sort By asks for: the order by one column, or an order of its own. */
+type Sort = string | ((dir: string) => IDataObject[]);
 
 export interface List {
 	/** What the user calls them. */
@@ -62,10 +69,16 @@ export interface List {
 	path: string;
 	/** The order without Sort By. */
 	order: IDataObject[];
-	/** The column behind each Sort By option. Where there is none, the order stays as it is. */
-	sortColumns?: Record<string, string>;
-	/** What each Status option asks for. `undefined` is every row, since archived ones are left out. */
-	statuses?: Record<string, IDataObject | undefined>;
+	/** Each Sort By option, and each word that Tallyfy's API has for an order. Any other leaves the order as it is. */
+	sorts?: Record<string, Sort>;
+	/** Each status to choose from. An error names them. */
+	statuses?: Record<string, Status>;
+	/** The words that Tallyfy's API has beside them. An expression can give one. */
+	apiStatuses?: Record<string, Status>;
+	/** What any other status asks for. Without it, any other is an error. */
+	unknownStatus?: Status;
+	/** A row matches several statuses, such as `issue,starred`, with all of them. Without it, one is enough. */
+	needsEveryStatus?: boolean;
 	/** The columns that Search looks in. */
 	searchColumns?: string[];
 	/** A Search that is an id, or a number such as `process-12`, finds the one it names. */
@@ -78,13 +91,14 @@ export interface List {
 	visible?: (filter?: IDataObject) => IDataObject | undefined;
 }
 
-const where = (column: string, operator: string, value: IDataObject[string]): IDataObject => ({
+const where = (column: string, operator: string, value?: IDataObject[string]): IDataObject => ({
 	column,
 	operator,
 	value,
 });
 const by = (column: string, dir = 'asc'): IDataObject => ({ column, dir });
 const anyOf = (filters: IDataObject[]): IDataObject => ({ logic: 'or', filters });
+const not = (filter: IDataObject): IDataObject => ({ logic: 'not', filters: [filter] });
 
 /** Every condition that is given, or undefined when none is. */
 function allOf(...conditions: Array<IDataObject | undefined>): IDataObject | undefined {
@@ -92,25 +106,78 @@ function allOf(...conditions: Array<IDataObject | undefined>): IDataObject | und
 	return filters.length ? { logic: 'and', filters } : undefined;
 }
 
-const TASK_STATUSES = {
-	active: where('state', 'eq', 'active'),
-	completed: where('status', 'eq', 'completed'),
-	issue: where('has_problem', 'eq', true),
-};
-const TASK_SORT_COLUMNS = { created_at: 'created_at', name: 'title' };
+const opposite = (dir: string) => (dir === 'asc' ? 'desc' : 'asc');
 const ARCHIVED = where('archived', 'eq', true);
+
+const state = (name: string) => where('state', 'eq', name);
+const PAST_DUE = [state('active_visible'), where('deadline', 'is_not_empty'), not(state('on_time'))];
+
+/** The Status that both the node and the trigger ask for. */
+export const TASK_COMPLETED = where('status', 'eq', 'completed');
+const TASK_STATUSES = { active: state('active'), completed: TASK_COMPLETED, issue: where('has_problem', 'eq', true) };
+const TASK_API_STATUSES: Record<string, Status> = {
+	all: 'every',
+	complete: TASK_COMPLETED,
+	incomplete: state('active'),
+	not_started: where('status', 'eq', 'not-started'),
+	in_progress: where('status', 'eq', 'in-progress'),
+	auto_skipped: where('status', 'neq', 'auto-skipped'), // the API gives the others
+	active_visible: state('active_visible'),
+	has_problem: where('has_problem', 'eq', true),
+	has_improvement: where('improvements_count', 'gt', 0),
+	due_soon: state('due_soon'),
+	on_time: state('on_time'),
+	overdue: state('overdue'),
+	due_date_passed: { logic: 'and', filters: PAST_DUE },
+	stalled: { logic: 'and', filters: [...PAST_DUE, not(state('overdue'))] },
+};
+const TASK_SORTS: Record<string, Sort> = {
+	created_at: 'created_at',
+	name: 'title',
+	title: 'title',
+	status: 'status',
+	position: 'position',
+	started_at: 'started_at',
+	problems: 'problems_count',
+	newest: () => [by('created_at', 'desc'), by('position')],
+	completed_newest: () => [by('completed_at', 'desc'), by('position')],
+	deadline: (dir) => [by('deadline', dir), by('position')],
+	delayed: () => [by('deadline'), by('position')],
+};
+
+/** The tasks of one member. Tallyfy's API reads their Status itself, under names of its own. */
+const MEMBER_TASKS = {
+	name: "A member's tasks",
+	statuses: { active: 'active', completed: 'complete', issue: 'has_problem' },
+	apiStatuses: Object.fromEntries(['archived', ...Object.keys(TASK_API_STATUSES)].map((word) => [word, word])),
+};
+
+const PINNED_FIRST = by('is_pinned', 'desc');
 
 export const BLUEPRINTS: List = {
 	name: 'Blueprints',
 	path: '/checklists',
-	order: [by('is_pinned', 'desc'), by('last_updated', 'desc')],
-	sortColumns: { created_at: 'created_at', name: 'title', updated_at: 'last_updated' },
+	order: [PINNED_FIRST, by('last_updated', 'desc')],
+	sorts: {
+		created_at: 'created_at',
+		name: 'title',
+		updated_at: 'last_updated',
+		title: (dir) => [PINNED_FIRST, by('title', dir)],
+		updated: (dir) => [PINNED_FIRST, by('last_updated', opposite(dir))],
+		popular: (dir) => [PINNED_FIRST, by('processes_count', opposite(dir))],
+	},
 	statuses: {
-		active: undefined,
+		active: 'every', // archived ones are left out anyway
 		archived: ARCHIVED,
 		completed: where('status', 'eq', 'completed'),
 		draft: where('status', 'neq', 'completed'),
 	},
+	apiStatuses: {
+		started: where('status', 'eq', 'started'),
+		in_progress: where('status', 'eq', 'in_progress'),
+		almost_completed: where('status', 'eq', 'almost_completed'),
+	},
+	unknownStatus: 'none', // such as Issue, which a workflow can hold
 	searchColumns: ['title'],
 	idInSearch: /^([0-9a-f]{32}|#?template-\d+)$/i,
 	tags: 'any',
@@ -120,13 +187,27 @@ export const PROCESSES: List = {
 	name: 'Processes',
 	path: '/runs',
 	order: [by('started_at')],
-	sortColumns: { created_at: 'started_at', name: 'name', updated_at: 'last_updated' },
+	sorts: {
+		created_at: 'started_at',
+		name: 'name',
+		updated_at: 'last_updated',
+		type: 'type',
+		due_date: () => [by('due')],
+	},
 	statuses: {
 		active: where('status', 'eq', 'active'),
 		archived: ARCHIVED,
 		completed: where('status', 'eq', 'complete'),
 		issue: where('status', 'eq', 'issue'),
 	},
+	apiStatuses: {
+		complete: where('status', 'eq', 'complete'),
+		problem: where('status', 'in', ['problem', 'issue']),
+		improvement: where('improvements_count', 'gt', 0),
+		delayed: where('overdue', 'eq', true),
+		starred: where('starred', 'eq', true),
+	},
+	needsEveryStatus: true,
 	searchColumns: ['name'],
 	idInSearch: /^([0-9a-f]{32}|#?process-\d+)$/i,
 	tags: 'all',
@@ -136,8 +217,9 @@ export const TASKS: List = {
 	name: 'Tasks',
 	path: '/tasks',
 	order: [by('id')],
-	sortColumns: TASK_SORT_COLUMNS,
+	sorts: { ...TASK_SORTS, top_secret: 'top_secret' },
 	statuses: { ...TASK_STATUSES, archived: ARCHIVED },
+	apiStatuses: TASK_API_STATUSES,
 	searchColumns: ['title'],
 	tags: 'containing',
 	inProcesses: true,
@@ -150,10 +232,11 @@ export function tasksOfGuest(guestCode: string): List {
 		name: "A guest's tasks",
 		path: `/guests/${guestCode}/tasks`,
 		order: [by('id')],
-		sortColumns: TASK_SORT_COLUMNS,
+		sorts: TASK_SORTS,
 		statuses: TASK_STATUSES,
+		apiStatuses: { ...TASK_API_STATUSES, archived: 'none' }, // a guest sees no archived task
 		searchColumns: ['title'],
-		visible: () => where('state', 'eq', 'active_visible'),
+		visible: () => state('active_visible'),
 	};
 }
 
@@ -161,15 +244,46 @@ export const GUESTS: List = {
 	name: 'Guests',
 	path: '/guests',
 	order: [by('id')],
-	sortColumns: { created_at: 'created_at', name: 'name' },
+	sorts: {
+		created_at: 'created_at',
+		name: 'name',
+		created: 'created_at',
+		email: 'email',
+		last_accessed_at: 'last_accessed_at',
+	},
 	searchColumns: ['email'],
 };
+
+const byCount = (column: string): Sort => (dir) => [by(column, dir), by('created_at')];
 
 export const TAGS: List = {
 	name: 'Tags',
 	path: '/tags',
 	order: [by('created_at')],
-	sortColumns: { created_at: 'created_at', name: 'title' },
+	sorts: {
+		created_at: 'created_at',
+		name: 'title',
+		title: 'title',
+		color: 'color',
+		auto_generated: 'auto_generated',
+		active_processes: byCount('active_processes'),
+		active_templates: byCount('active_templates'),
+		archived_processes: byCount('archived_processes'),
+		archived_templates: byCount('archived_templates'),
+	},
+	// Words of Tallyfy's API, which only an expression can give. It has archivedTemplates too, but no
+	// column counts the same templates, so that one is an error.
+	statuses: {
+		special: anyOf(['procedure', 'form', 'document', 'ImportedFromLibrary'].map((title) => where('title', 'eq', title))),
+		auto_generated: where('auto_generated', 'eq', true),
+		without_auto_process_tags: not(anyOf(['from:', 'task:', 'step:'].map((text) => where('title', 'starts_with', text)))),
+		active_templates: where('active_templates', 'gt', 0),
+		active_processes: where('active_processes', 'gt', 0),
+		archived_processes: where('archived_processes', 'gt', 0),
+	},
+	// The options of the node have no effect on tags.
+	apiStatuses: { active: 'every', archived: 'every', completed: 'every', draft: 'every', issue: 'every' },
+	needsEveryStatus: true,
 	searchColumns: ['title'],
 };
 
@@ -177,7 +291,7 @@ export const GROUPS: List = {
 	name: 'Groups',
 	path: '/groups',
 	order: [by('created_at')],
-	sortColumns: { created_at: 'created_at', name: 'name', updated_at: 'last_updated' },
+	sorts: { created_at: 'created_at', name: 'name', updated_at: 'last_updated' },
 	searchColumns: ['name', 'description'],
 };
 
@@ -185,12 +299,21 @@ export const MEMBERS: List = {
 	name: 'Members',
 	path: '/users',
 	order: [by('created_at')],
-	sortColumns: { created_at: 'created_at', name: 'name' },
+	sorts: {
+		created_at: 'created_at',
+		name: 'name',
+		created: 'created_at',
+		first_name: 'name',
+		email: 'email',
+		role: 'role',
+		last_accessed_at: 'last_accessed_at',
+	},
 	searchColumns: ['name', 'email'],
 };
 
-/** A Limit as a page size, which is a whole number from 1 to 100. */
-export const sizeOf = (limit: number) => Math.min(Math.max(Math.floor(limit), 1), PAGE_SIZE);
+/** A Limit as a page size, from 1 to 100. An expression can give null, a text or a number below 1. */
+export const sizeOf = (limit: unknown) =>
+	Math.min(Math.abs(Math.trunc(Number(limit))) || DEFAULT_LIMIT, PAGE_SIZE);
 
 /** The whole items of these rows, in the same order. One that the user can no longer read has a record of null. */
 function recordsOf(rows: IDataObject[]): IDataObject[] {
@@ -200,22 +323,58 @@ function recordsOf(rows: IDataObject[]): IDataObject[] {
 	return rows.map((row) => row.record as IDataObject | null).filter((record) => record !== null);
 }
 
-/**
- * What a list makes of a Status option. An option that it does not have is an error, because a list
- * that ignores its filter looks the same as one that applied it (tallyfy/n8n#63).
- */
-export function statusIn<T>(list: { name: string; statuses?: Record<string, T> }, option: string): T | undefined {
-	const statuses = list.statuses ?? {};
-	if (!(option in statuses)) {
-		throw new Error(`${list.name} have no status "${option}". Choose one of: ${Object.keys(statuses).join(', ')}.`);
-	}
-	return statuses[option];
+/** The parts of a comma-separated text. An expression can give a number or nothing for it. */
+const partsOf = (text: unknown): string[] =>
+	String(text ?? '').split(',').map((part) => part.trim()).filter(Boolean);
+
+/** The entry for a word. Tallyfy's API takes `due_soon`, `due-soon` and `dueSoon` for the same. */
+function named<T>(entries: Record<string, T>, word: string): T | undefined {
+	const plain = (text: string) => text.toLowerCase().replace(/[-_ ]/g, '');
+	return Object.entries(entries).find(([name]) => plain(name) === plain(word))?.[1];
 }
 
-/** The order that a Sort By option asks for, or undefined when the list has no column for it. */
-function sortBy(list: List, option?: string | null): IDataObject[] | undefined {
-	const column = option && list.sortColumns?.[option.replace('-', '')];
-	return column ? [by(column, option.startsWith('-') ? 'desc' : 'asc')] : undefined;
+/**
+ * What a list makes of one Status. One that it does not have is an error where Tallyfy would give
+ * every item, because a list that ignores its filter looks the same as one that applied it
+ * (tallyfy/n8n#63).
+ */
+function statusIn<T>(
+	list: { name: string; statuses?: Record<string, T>; apiStatuses?: Record<string, T>; unknownStatus?: T },
+	word: string,
+): T {
+	const status = named({ ...list.statuses, ...list.apiStatuses }, word) ?? list.unknownStatus;
+	if (status === undefined) {
+		const options = Object.keys(list.statuses ?? {}).join(', ');
+		throw new Error(`${list.name} have no status "${word}". Choose one of: ${options}.`);
+	}
+	return status;
+}
+
+/** A Status of one member's tasks in the words that Tallyfy's API takes. */
+export const statusOfMemberTasks = (text: unknown): string =>
+	partsOf(text).map((word) => statusIn(MEMBER_TASKS, word)).join(',');
+
+/** What the Status filter asks for. Guests, groups and members have no status, and ignore it. */
+function statusOf(list: List, text: unknown): Status {
+	const statuses = list.apiStatuses ? partsOf(text).map((word) => statusIn(list, word)) : [];
+	if (statuses.length < 2) return statuses[0] ?? 'every';
+	const [decides, addsNothing]: Status[] = list.needsEveryStatus ? ['none', 'every'] : ['every', 'none'];
+	if (statuses.includes(decides)) return decides;
+	const conditions = statuses.filter((status) => typeof status === 'object');
+	if (!conditions.length) return addsNothing;
+	return list.needsEveryStatus ? { logic: 'and', filters: conditions } : anyOf(conditions);
+}
+
+/** The order that Sort By asks for, or undefined when the list does not know it. */
+function sortBy(list: List, text: unknown): IDataObject[] | undefined {
+	const order = partsOf(text).flatMap((word) => {
+		const dir = word.startsWith('-') ? 'desc' : 'asc';
+		const sort = named(list.sorts ?? {}, word);
+		return typeof sort === 'string' ? [by(sort, dir)] : (sort?.(dir) ?? []);
+	});
+	// The API takes a column once, and the first one is the one that counts.
+	const columns = order.map(({ column }) => column);
+	return order.length ? order.filter(({ column }, i) => columns.indexOf(column) === i) : undefined;
 }
 
 /** The rows that name one of these, with 100 ids to a condition. */
@@ -260,19 +419,19 @@ export class TallyfyLists {
 
 	/** Every item of a list, once. */
 	async all(list: List, filters: ListFilters = {}): Promise<IDataObject[]> {
-		const asked = await this.ask(list, filters);
-		return asked ? recordsOf(await this.everyRow(list, asked.query)) : [];
+		const { query } = await this.ask(list, filters);
+		return query ? recordsOf(await this.everyRow(list, query)) : [];
 	}
 
 	/** The first items, 100 at most: `data` and `meta`, as Get Many gives them without Return All. */
-	async first(list: List, limit: number, filters: ListFilters = {}): Promise<IDataObject> {
+	async first(list: List, limit: unknown, filters: ListFilters = {}): Promise<IDataObject> {
 		const size = sizeOf(limit);
-		const asked = await this.ask(list, filters);
-		const { rows, total } = asked ? await this.page(list, { ...asked.query, count: true }, size) : { rows: [], total: 0 };
+		const { query, visible } = await this.ask(list, filters);
+		const { rows, total } = query ? await this.page(list, { ...query, count: true }, size) : { rows: [], total: 0 };
 		const data = recordsOf(rows);
 		const meta: IDataObject = { pagination: pageOf(data, total, size) };
 		if (list.visible) {
-			meta.visible_tasks_total = asked ? (await this.page(list, { filter: asked.visible, count: true }, 1)).total : 0;
+			meta.visible_tasks_total = visible ? (await this.page(list, { filter: visible, count: true }, 1)).total : 0;
 		}
 		return { data, meta };
 	}
@@ -321,16 +480,16 @@ export class TallyfyLists {
 
 	// -------- the node's Filters --------
 
-	/** What the Filters ask for, or undefined when they name a tag that does not exist. */
-	private async ask(list: List, filters: ListFilters): Promise<Asked | undefined> {
-		const status = filters.status && list.statuses ? statusIn(list, filters.status) : undefined;
+	private async ask(list: List, filters: ListFilters): Promise<Asked> {
+		const status = statusOf(list, filters.status);
+		const condition = typeof status === 'object' ? status : undefined;
 		const tags = await this.tagged(list, filters.tag);
-		if (tags === 'none') return undefined;
+		if (tags === 'none') return {}; // no tag has the name
+		const visible = list.visible?.(allOf(condition, tags));
+		if (status === 'none') return { visible };
 		const { filter, search } = await this.search(list, filters.q, status === ARCHIVED ? ARCHIVED : undefined);
-		return {
-			query: { filter: allOf(status, tags, filter), search, sort: sortBy(list, filters.sort), record: true },
-			visible: list.visible?.(allOf(status, tags)),
-		};
+		const query = { filter: allOf(condition, tags, filter), search, sort: sortBy(list, filters.sort), record: true };
+		return { query, visible };
 	}
 
 	private async search(list: List, text?: string | null, archived?: IDataObject): Promise<Query> {
@@ -341,9 +500,9 @@ export class TallyfyLists {
 		if (list.inProcesses) {
 			// A task is also found by the name of its process. When more processes have the text than fit in
 			// the filter, the API's own search does it. That one finds a task by its description too.
-			const named = { filter: allOf(where('name', 'contains', wanted), archived) };
-			const processes = await this.everyRow(PROCESSES, named, IDS_IN_A_FILTER);
-			if (processes.length > IDS_IN_A_FILTER) return { search: wanted };
+			const inTheName = { filter: allOf(where('name', 'contains', wanted), archived) };
+			const processes = await this.rowsUpTo(IDS_IN_A_FILTER, PROCESSES, inTheName);
+			if (!processes) return { search: wanted };
 			matches.push(...namesOneOf('process', processes));
 		}
 		return { filter: anyOf(matches) };
@@ -351,7 +510,7 @@ export class TallyfyLists {
 
 	/** The rows with the tags that a comma-separated text names, by title or by id. */
 	private async tagged(list: List, text?: string | null): Promise<IDataObject | undefined | 'none'> {
-		const names = String(text ?? '').split(',').map((name) => name.trim()).filter(Boolean);
+		const names = partsOf(text);
 		if (!names.length || !list.tags) return undefined;
 		const operator = list.tags === 'containing' ? 'contains' : 'eq';
 		const named = names.map((name) =>
@@ -369,18 +528,24 @@ export class TallyfyLists {
 
 	// -------- requests --------
 
+	/** All rows, page after page. */
+	private async everyRow(list: List, query: Query): Promise<IDataObject[]> {
+		return (await this.rowsUpTo(Infinity, list, query)) as IDataObject[];
+	}
+
 	/**
-	 * All rows, page after page. By id, as a row that changes place meanwhile can come twice. With `most`
-	 * it stops as soon as there are more than that.
+	 * All rows, or undefined when there are more than `most`. The count that comes with the first page
+	 * says so at once, unless it is not known. By id, as a row that changes place meanwhile can come twice.
 	 */
-	private async everyRow(list: List, query: Query, most = Infinity): Promise<IDataObject[]> {
+	private async rowsUpTo(most: number, list: List, query: Query): Promise<IDataObject[] | undefined> {
 		const rows = new Map<unknown, IDataObject>();
 		let cursor: string | undefined;
 		do {
-			const page = await this.page(list, query, PAGE_SIZE, cursor);
+			const page = await this.page(list, { ...query, count: !cursor && most < Infinity }, PAGE_SIZE, cursor);
 			for (const row of page.rows) rows.set(row.id, row);
+			if (Math.max(page.atLeast, rows.size) > most) return undefined;
 			cursor = page.next;
-		} while (cursor && rows.size <= most);
+		} while (cursor);
 		return [...rows.values()];
 	}
 
@@ -399,10 +564,11 @@ export class TallyfyLists {
 		const rows = answer.data as IDataObject[];
 		const { hasMore, nextCursor, count, countIsEstimate, countIsAtLeast } = answer.meta as IDataObject;
 		// The API stops counting a long list after a moment, and then it gives no number, a guess or a part.
-		const counted = countIsEstimate || countIsAtLeast ? null : ((count ?? null) as number | null);
+		const counted = countIsEstimate ? null : ((count ?? null) as number | null);
 		return {
 			rows,
-			total: hasMore || cursor ? counted : rows.length,
+			atLeast: counted ?? rows.length,
+			total: hasMore || cursor ? (countIsAtLeast ? null : counted) : rows.length,
 			next: hasMore ? (nextCursor as string) : undefined,
 		};
 	}

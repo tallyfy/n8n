@@ -53,11 +53,13 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   processes, went out under a name that the API doesn't know. The API ignored them, so the list
   came back whole or empty. Now Completed gives completed processes and tasks, Archived gives
   archived ones, and Draft gives the blueprints that are not marked as completed. A workflow that
-  was saved with one of these values needs no change. Where a list has no such status, for example
-  Draft on processes, the node stops with an error that names the ones it has. (#63)
+  was saved with one of these values gives the right items after the update. Draft on processes and
+  tasks is the exception, see below. (#63)
 - **Return All gives each item once.** The node went by page number, so an item could come twice or
-  be left out when the list changed in the meantime. It now goes from page to page by a cursor. Get My
-  Tasks, Get User Tasks, folders and scheduled jobs still go by page number.
+  be left out when the list changed in the meantime. It now goes from page to page by a cursor. One
+  thing can still be missed: an item that somebody edits in the meantime, in a list that is in the
+  order of the last change, as blueprints are. Get My Tasks, Get User Tasks, folders and scheduled
+  jobs still go by page number.
 - **Sort By works on blueprints, tasks, guests, groups, tags and users too.** Only processes were
   sorted before. Tallyfy can't sort tasks, guests, tags and users by the date of their last change,
   so Updated Date leaves them in their usual order. The tasks of one member still come in their
@@ -76,6 +78,14 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   blueprint.** The first poll after the change now learns which comments are there.
 
 ### Changed
+- **A workflow with the status Draft on processes or tasks stops with an error.** Processes and tasks
+  have no drafts. The filter was ignored, so the workflow went on with every process or task, as if
+  nothing had been chosen. This holds for the tasks of one guest or one member too, and for a status
+  from an expression that Tallyfy doesn't have. Choose another Status, such as Active, or remove the
+  filter if you want every item. Issue on blueprints and Archived on the tasks of one guest or one
+  member still give an empty list. (#63)
+- A Limit from an expression that gives no number, such as null or an empty text, counts as 50, the
+  value that a new node starts with. It counted as 20 or 10.
 - Get Many, Get Guest Tasks, Get Tasks, List Steps, the ID Finder and the trigger in Polling mode wait
   20 seconds when the API answers that there were too many requests, or fails to answer. Then they
   ask again, up to three times. The lists of folders, scheduled jobs and one member's tasks, and Find
@@ -87,11 +97,17 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 - **`total`, `total_pages` and `visible_tasks_total` can be null** in the `meta` of a list with a
   Limit, when there are very many items to count. The API stops counting after a moment, and the node
   does not pass on a guess.
-- Items with a date in the same second can come in another order.
+- Find Task ID no longer has `visible_tasks_total` in its `meta` when it finds nothing.
+- Items with a date in the same second can come in another order. In a list that goes from the last to
+  the first, an item without a value, such as a task without a deadline, comes at the end and not at
+  the start.
 - Blueprint > List Steps and Process > Get Tasks give all of it as one page in `meta.pagination`.
-- Filters that had no effect are no longer offered: Status and Tags for users, guests, groups and
-  tags, Tags for the tasks of one guest or one member, Search for Get User Tasks, and all of them for
-  folders.
+- A tag status from an expression that Tallyfy's API doesn't have stops the workflow with an error, and
+  so does `archivedTemplates`, which the node can no longer filter by. The other words, such as
+  `special` and `activeProcesses`, go on working.
+- Filters that had no effect are no longer offered: Status for users, guests and groups, Tags for
+  users, guests, groups, tags and the tasks of one guest or one member, Search for Get User Tasks, and
+  all of them for folders.
 - Task > Get Many and Find Task ID search in the names of tasks and of their processes, as before. When
   more than 4,000 processes have the text in their name, they also find tasks that have it in their
   description.

@@ -20,7 +20,7 @@ import {
 	TAGS,
 	TASKS,
 	TallyfyLists,
-	statusIn,
+	statusOfMemberTasks,
 	tasksOfGuest,
 } from '../shared/TallyfyLists';
 import type { List, ListFilters } from '../shared/TallyfyLists';
@@ -39,12 +39,6 @@ const WEEKDAY_OPTIONS: INodePropertyOptions[] = [
 	{ name: 'Saturday', value: 6 },
 	{ name: 'Sunday', value: 7 },
 ];
-
-/** The tasks of one member, which take a Status under names of their own. */
-const MEMBER_TASKS = {
-	name: "A member's tasks",
-	statuses: { active: 'active', completed: 'complete', issue: 'has_problem' },
-};
 
 /** The api-v2 `job_key` behind each Job Type option (GET recurring-job-types). */
 const SCHEDULED_JOB_KEYS: Record<string, string> = {
@@ -3690,7 +3684,7 @@ export class Tallyfy implements INodeType {
 						displayOptions: {
 							// These lists have no status.
 							hide: {
-								'/resource': ['group', 'guest', 'tag', 'user'],
+								'/resource': ['group', 'guest', 'user'],
 							},
 						},
 						options: [
@@ -3721,7 +3715,7 @@ export class Tallyfy implements INodeType {
 							},
 						],
 						default: 'active',
-						description: 'Give only items with this status. If the list has no such status, the node stops with an error.',
+						description: 'Give only items with this status. Processes and tasks have no Draft, so the node stops with an error there. On tags these options have no effect.',
 					},
 					{
 						displayName: 'Tags',
@@ -3984,7 +3978,7 @@ export class Tallyfy implements INodeType {
 			const filters = this.getNodeParameter('filters', itemIndex, {}) as ListFilters;
 			return this.getNodeParameter('returnAll', itemIndex)
 				? await lists.all(list, filters)
-				: await lists.first(list, this.getNodeParameter('limit', itemIndex) as number, filters);
+				: await lists.first(list, this.getNodeParameter('limit', itemIndex), filters);
 		};
 
 		// Kick-off (prerun) values for a launch: resolve each entry against the template's kickoff
@@ -4290,7 +4284,7 @@ export class Tallyfy implements INodeType {
 						const returnAll = this.getNodeParameter('returnAll', i);
 						const filters = this.getNodeParameter('filters', i) as ListFilters;
 						if (filters.q) qs.q = filters.q;
-						if (filters.status) qs.status = statusIn(MEMBER_TASKS, filters.status);
+						if (filters.status) qs.status = statusOfMemberTasks(filters.status);
 						if (filters.sort) qs.sort = filters.sort;
 						if (!returnAll) qs.limit = this.getNodeParameter('limit', i);
 					}
@@ -4302,7 +4296,7 @@ export class Tallyfy implements INodeType {
 
 						const returnAll = this.getNodeParameter('returnAll', i);
 						const filters = this.getNodeParameter('filters', i) as ListFilters;
-						if (filters.status) qs.status = statusIn(MEMBER_TASKS, filters.status);
+						if (filters.status) qs.status = statusOfMemberTasks(filters.status);
 						if (filters.sort) qs.sort = filters.sort;
 						if (!returnAll) qs.limit = this.getNodeParameter('limit', i);
 					}

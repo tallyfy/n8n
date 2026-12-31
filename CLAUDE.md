@@ -116,9 +116,14 @@ Job resource, counted from the operation lists in `nodes/Tallyfy/Tallyfy.node.ts
 - **How the lists are read** (dated 2026-12-31, #63): `nodes/shared/TallyfyLists.ts` holds every
   list that the node and the trigger read through `POST {list}/query`, and nothing else sends such a
   query. One `List` object says what a list is: its path, the order without Sort By, and what each
-  Status, Sort By, Search and Tags value asks for. A new Status option is added there. `statusIn`
-  makes an option that a list lacks an error, because a list that ignores its filter looks the same
-  as one that applied it. A row holds its id and the columns it was asked for. So everything that a
+  Status, Sort By, Search and Tags value asks for. A new Status option is added there. An expression
+  can give any text, and 1.4.2 sent it to the API as it was. So the API's own words for a status and
+  an order, such as `complete` and `newest`, stay in `apiStatuses` and `sorts`, with what they gave.
+  Tags have no option of their own, so their words are in `statuses` and the options are in `apiStatuses`.
+  Never hide a field from a list that reads it: n8n drops a hidden value without a word.
+  `statusIn` makes a status that a list lacks an error where the API gave every item, because a list
+  that ignores its filter looks the same as one that applied it. Where the API gave nothing, such as
+  Issue on blueprints, the list stays empty. A row holds its id and the columns it was asked for. So everything that a
   workflow gets is asked for with `"record": true`, which gives each row the whole item. Never build an
   item from columns: a workflow would lose fields such as `prerun` and `taskdata`. A row without its
   `record` is an error. A `record` of null is an item that the user can no longer read, because it was

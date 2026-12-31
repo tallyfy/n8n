@@ -43,6 +43,9 @@ const OPERATORS: Record<string, (cells: unknown[], value: unknown) => boolean> =
 	in: (cells, value) => cells.some((one) => (value as unknown[]).some((wanted) => same(one, wanted))),
 	contains: (cells, value) =>
 		cells.some((one) => String(one ?? '').toLowerCase().includes(String(value).toLowerCase())),
+	starts_with: (cells, value) => cells.some((one) => String(one ?? '').startsWith(String(value))),
+	gt: (cells, value) => cells.some((one) => Number(one) > Number(value)),
+	is_not_empty: (cells) => cells.some((one) => one !== null && one !== undefined && one !== ''),
 };
 
 function conditionsOf(filter?: IDataObject): IDataObject[] {
@@ -55,7 +58,14 @@ function matches(row: IDataObject, filter?: IDataObject): boolean {
 	if (!filter) return true;
 	const parts = filter.filters as IDataObject[] | undefined;
 	if (!parts) return OPERATORS[filter.operator as string](cell(row, filter.column as string), filter.value);
+	if (filter.logic === 'not') return !matches(row, parts[0]);
 	return filter.logic === 'or' ? parts.some((part) => matches(row, part)) : parts.every((part) => matches(row, part));
+}
+
+/** `archived` chooses which rows are read, so every row must meet it: it cannot be in an `or` or a `not`. */
+function refuseArchivedIn(filter: IDataObject | undefined, choice = false): void {
+	if (choice && filter?.column === 'archived') throw new HttpFailure('422', "'archived' is under an 'or' or a 'not'");
+	for (const part of (filter?.filters ?? []) as IDataObject[]) refuseArchivedIn(part, choice || filter?.logic !== 'and');
 }
 
 export class QueryServer {
@@ -126,6 +136,8 @@ export class QueryServer {
 		}
 		if (body.v !== 1 || !Number.isInteger(size) || size < 1 || size > 100) throw new HttpFailure('422', 'bad query');
 		if (conditions.length > 50) throw new HttpFailure('422', 'more than 50 conditions');
+		if (sort.length > 5 || new Set(sort.map((one) => one.column)).size < sort.length) throw new HttpFailure('422', 'bad sort');
+		refuseArchivedIn(body.filter as IDataObject);
 		for (const { operator, value } of conditions) {
 			if (!OPERATORS[operator as string]) throw new HttpFailure('422', `unknown operator ${operator}`);
 			if (Array.isArray(value) && (value.length < 1 || value.length > 100)) throw new HttpFailure('422', 'not 1 to 100 values');
@@ -142,8 +154,10 @@ export class QueryServer {
 				|| OPERATORS.contains([row.title, row.description, (row.process as IDataObject)?.label], body.search))
 			.sort((a, b) => {
 				for (const { column, dir } of [...sort, { column: 'id', dir: 'asc' }] as Array<Record<string, string>>) {
-					const [x, y] = [a[column] ?? '', b[column] ?? ''];
-					if (x !== y) return (x < y ? -1 : 1) * (dir === 'desc' ? -1 : 1);
+					const [x, y] = [a[column] ?? null, b[column] ?? null];
+					if (x === y) continue;
+					if (x === null || y === null) return x === null ? 1 : -1; // an empty value comes last, either way
+					return (x < y ? -1 : 1) * (dir === 'desc' ? -1 : 1);
 				}
 				return 0;
 			});

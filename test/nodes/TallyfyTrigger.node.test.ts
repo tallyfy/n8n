@@ -205,6 +205,14 @@ describe('TallyfyTrigger - polling for processes and completed tasks', () => {
 		expect(await poll()).toEqual([]);
 	});
 
+	it.each([null, '', undefined, 0, 'many'])('starts for every new item when the Limit is %p', async (limit) => {
+		const runs = [launched('1', '09:00')];
+		const { poll } = polling('processLaunched', { runs }, { limit });
+		expect(await poll()).toEqual([]);
+		runs.push(launched('2', '10:00'), launched('3', '11:00'), launched('4', '12:00'));
+		expect(await poll()).toEqual(['4', '3', '2']);
+	});
+
 	it('starts once when two polls overlap', async () => {
 		const runs = [launched('1', '09:00')];
 		const { poll, staticData } = polling('processLaunched', { runs });
