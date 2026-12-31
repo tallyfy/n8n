@@ -479,8 +479,8 @@ d('Tallyfy live API', () => {
 				filters: {},
 				limit: 5,
 			});
-			expect(String(res.captured[0].options.url)).toContain(`/organizations/${TEST_ORG}/me/tasks`);
-			expect(Array.isArray(res.out)).toBe(true);
+			expect(String(res.captured[0].options.url)).toContain(`/organizations/${TEST_ORG}/tasks/query`);
+			expect(Array.isArray(res.out[0].json.data)).toBe(true);
 		});
 	});
 

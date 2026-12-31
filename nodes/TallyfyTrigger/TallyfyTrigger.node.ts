@@ -13,11 +13,13 @@ import type {
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
 import { apiErrorText, httpStatusOf } from '../shared/http';
-import { PROCESSES, TASKS, TASK_COMPLETED, TallyfyLists, sizeOf } from '../shared/TallyfyLists';
+import { PROCESSES, TASKS, TASK_ACTIVE, TASK_COMPLETED, TallyfyLists, sizeOf, tasksOfMember } from '../shared/TallyfyLists';
 import type { Newest, SendRequest } from '../shared/TallyfyLists';
 
-const LAUNCHED: Newest = { list: PROCESSES, dateColumn: 'started_at' };
-const COMPLETED: Newest = { list: TASKS, dateColumn: 'completed_at', filter: TASK_COMPLETED };
+const LAUNCHED: Newest = { list: PROCESSES, sort: '-created_at' };
+const COMPLETED: Newest = { list: TASKS, sort: 'completed_newest', filter: TASK_COMPLETED };
+const ASSIGNED: Newest = { list: tasksOfMember('me'), sort: 'newest', filter: TASK_ACTIVE };
+const CREATED: Newest = { list: TASKS, sort: 'newest' };
 
 /** The processes that were launched from one blueprint. */
 const launchedFrom = (blueprintId: string): Newest => ({
@@ -578,7 +580,7 @@ export class TallyfyTrigger implements INodeType {
 		let items: IDataObject[] = [];
 		let dedupScope = '';
 		let commentsOf: string | undefined; // the process or the blueprint
-		// A process or a task comes as a row with its id and this date. The trigger asks for the whole
+		// A process or a task comes as a row with its id and its date. The trigger asks for the whole
 		// items once more, and only for the ones it starts for.
 		let source: Newest | undefined;
 
@@ -590,12 +592,7 @@ export class TallyfyTrigger implements INodeType {
 			source = COMPLETED;
 			dedupScope = 'tasks_completed';
 		} else if (event === 'taskAssigned') {
-			// The organization's task list has no `assignee` filter, so `assignee=me`, sent until
-			// 1.4.1, was ignored and this fired for every new active task in the organization. The
-			// connected user's own list is /me/tasks; `status=active` keeps it to unfinished tasks and
-			// `newest` puts the newest first (#61). This list has no query route yet.
-			const resp = await lists.get('/me/tasks', { status: 'active', sort: 'newest', per_page: limit });
-			items = (resp.data as IDataObject[]) || [];
+			source = ASSIGNED;
 			dedupScope = 'tasks_assigned';
 		} else if (event === 'commentAdded') {
 			// Comments live on tasks (task.threads.data[]); there is no org-wide feed.
@@ -648,33 +645,45 @@ export class TallyfyTrigger implements INodeType {
 		// A list with as many items as the limit was cut off, so there can be older ones that nobody has
 		// seen. One of them takes the last place when a process is archived or a task is reopened. So the
 		// date of the oldest item is kept from the first poll on, and what is not after it is not new.
-		const dateOf = (item: IDataObject) => String(item[source?.dateColumn ?? ''] ?? '');
+		//
+		// A task can be assigned long after it was created, so its date does not tell whether it is new to
+		// the user. There, the ids of all the older tasks are kept instead, and the key says that they are.
+		const isAssigned = source === ASSIGNED;
+		const dateOf = (item: IDataObject) => String((source && item.date) ?? '');
 		const isCutOff = items.length >= limit;
 		const cutOffAt = (known: IDataObject[]) => (isCutOff && known.map(dateOf).sort()[0]) || '';
-		const sinceKey = `${seenKey}_since`;
+		const sinceKey = `${seenKey}_${isAssigned ? 'all_older' : 'since'}`;
 
 		// First poll: seed the seen-set so activation does not replay the whole backlog. A first poll
 		// that finds nothing leaves an empty set, so the first item after it is a new one.
 		const before = staticData[seenKey] as string[] | undefined;
 		if (!before || isAnother) {
-			staticData[seenKey] = idsOf(items).slice(0, SEEN_CAP);
-			staticData[sinceKey] = cutOffAt(items);
+			const there = isAssigned && isCutOff ? await lists.newest(ASSIGNED, SEEN_CAP) : items;
+			staticData[seenKey] = idsOf(there).slice(0, SEEN_CAP);
+			staticData[sinceKey] = isAssigned ? '' : cutOffAt(items);
 			return null;
 		}
 
 		// 1.4.2 kept no date, so it comes from the items that 1.4.2 has seen. Some of them can have left the
 		// list by now: a task that expired is older than the ones that were completed since its deadline.
-		if (staticData[sinceKey] === undefined) {
-			const known = source && isCutOff && before.length ? await lists.newest(source, before.length, before) : [];
-			staticData[sinceKey] = cutOffAt(known);
+		let since = staticData[sinceKey] as string | undefined;
+		let allMine: IDataObject[] = [];
+		if (since === undefined) {
+			const dated = isAssigned ? CREATED : source; // a task that is no longer the user's to do has its date too
+			since = cutOffAt(dated && isCutOff && before.length ? await lists.newest(dated, before.length, before) : []);
+			if (isAssigned && since) allMine = await lists.newest(ASSIGNED, SEEN_CAP);
+			staticData[sinceKey] = isAssigned ? '' : since;
 		}
-		const since = staticData[sinceKey] as string;
+		const isNew = (item: IDataObject) => !since || dateOf(item) > since;
 
-		// Another poll can have come meanwhile, so what is seen is read only now.
-		const seen = staticData[seenKey] as string[];
+		// Another poll can have come meanwhile, so what is seen is read only now. All of the user's tasks that
+		// are not new go in front, the newest first, so the oldest ones fall out when there are too many.
+		const seenBefore = new Set(staticData[seenKey] as string[]);
+		const known = idsOf(allMine.filter((item) => !isNew(item) || seenBefore.has(String(item.id))));
+		const seen = [...new Set([...known, ...seenBefore])].slice(0, SEEN_CAP);
+		staticData[seenKey] = seen;
 		const seenSet = new Set(seen);
 		const isSeen = (item: IDataObject) => seenSet.has(String(item.id));
-		const isNew = (item: IDataObject) => !since || dateOf(item) > since;
 		const unseen = items.filter((item) => item && item.id !== undefined && !isSeen(item));
 		if (!unseen.length) return null;
 
