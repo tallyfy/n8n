@@ -181,6 +181,30 @@ describe('TallyfyTrigger - polling for processes and completed tasks', () => {
 		expect(await poll()).toEqual(['3']); // the list is 1 and 3 now
 	});
 
+	// Tallyfy saves a task that expires some minutes late, with its deadline as the date.
+	it.each([50, 2])('starts for a task that expired before the last one it started for, with a Limit of %s', async (limit) => {
+		const tasks = [completed('1', '09:00'), completed('2', '09:30')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit });
+		expect(await poll()).toEqual([]);
+		tasks.push(completed('3', '10:03'));
+		expect(await poll()).toEqual(['3']);
+		tasks.push(completed('4', '10:01'));
+		expect(await poll()).toEqual(['4']);
+		expect(await poll()).toEqual([]);
+	});
+
+	it('starts for a task that expired before the first poll and is saved after it', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '09:30'), completed('3', '09:40')];
+		const full = polling('taskCompleted', { tasks }, { limit: 3 });
+		const notFull = polling('taskCompleted', { tasks }, { limit: 4 });
+		expect(await full.poll()).toEqual([]);
+		expect(await notFull.poll()).toEqual([]);
+		tasks.push(completed('4', '09:35'));
+		expect(await full.poll()).toEqual(['4']);
+		tasks[3] = completed('4', '08:00'); // older than every one that was there
+		expect(await notFull.poll()).toEqual(['4']);
+	});
+
 	it('does not start for what was there before the first poll, however it comes into the list', async () => {
 		const runs = ['1', '2', '3', '4', '5'].map((id) => launched(id, `0${id}:00`));
 		const { server, staticData, poll } = polling('processLaunched', { runs }, { limit: 2 });
@@ -248,10 +272,58 @@ describe('TallyfyTrigger - polling goes on from the state that 1.4.2 stored', ()
 		const { poll, staticData, server } = polling('processLaunched', { runs }, { limit: 2 }, { seen_processLaunched_runs_all: ['3', '2'] });
 		runs[2].archived = true;
 		expect(await poll()).toEqual([]);
-		expect(server.sent).toHaveLength(1); // nothing to ask for whole
+		expect(server.sent.filter(({ body }) => body?.record)).toEqual([]); // nothing to ask for whole
 		expect(staticData.seen_processLaunched_runs_all).toEqual(['1', '3', '2']); // it counts as seen from now on
 		runs.push(launched('4', '11:00'));
 		expect(await poll()).toEqual(['4']);
+	});
+
+	it('starts for a task that expired before every seen one that is still on the list', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:03'), completed('3', '10:01')];
+		const { poll, server } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['2', '1'] });
+		expect(await poll()).toEqual(['3']);
+		expect(await poll()).toEqual([]);
+		expect(server.sent).toHaveLength(4); // only the first poll looks for the date of the oldest
+	});
+
+	it('starts for every one after polls of 1.4.2 that found nothing', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:00')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: [] });
+		expect(await poll()).toEqual(['2', '1']);
+	});
+
+	it('starts once when the first two polls overlap', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:03'), completed('3', '10:05')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['2', '1'] });
+		expect((await Promise.all([poll(), poll()])).flat()).toEqual(['3']);
+	});
+
+	it('does not start for old ones of the same second, of which 1.4.2 had others on its list', async () => {
+		const tasks = ['1', '2', '3', '4'].map((id) => completed(id, '09:59'));
+		tasks.push(completed('5', '10:00'));
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 3 }, { seen_taskCompleted_tasks_completed: ['5', '4', '3'] });
+		expect(await poll()).toEqual([]);
+	});
+
+	it('does not start for an older task when a seen one is open again', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:00'), completed('3', null)];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['3', '2'] });
+		expect(await poll()).toEqual([]);
+	});
+
+	it('starts later for one that 1.4.2 skipped, as 1.4.2 does', async () => {
+		const tasks = [completed('1', '08:00'), completed('2', '09:00'), completed('3', '10:00'), completed('4', '11:00')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['4', '3', '1'] });
+		expect(await poll()).toEqual([]);
+		tasks[3].archived = true;
+		expect(await poll()).toEqual(['2']);
+	});
+
+	it('goes on when 1.4.2 has seen more than one query takes', async () => {
+		const seen = Array.from({ length: 101 }, (_, i) => `gone${i}`);
+		const tasks = [completed('1', '09:00'), completed('2', '10:00'), completed('3', '11:00')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['2', ...seen] });
+		expect(await poll()).toEqual(['3']);
 	});
 
 	it('starts for a new one when a seen one is completed again after it', async () => {

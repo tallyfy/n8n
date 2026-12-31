@@ -91,6 +91,13 @@ export interface List {
 	visible?: (filter?: IDataObject) => IDataObject | undefined;
 }
 
+/** A list by one of its dates, the newest first. */
+export interface Newest {
+	list: List;
+	dateColumn: string;
+	filter?: IDataObject;
+}
+
 const where = (column: string, operator: string, value?: IDataObject[string]): IDataObject => ({
 	column,
 	operator,
@@ -447,9 +454,11 @@ export class TallyfyLists {
 		return { data, meta: { pagination: pageOf(data, data.length, FOUND_BY_NAME) } };
 	}
 
-	/** The newest rows by one of the list's dates, with that date. */
-	async newest(list: List, dateColumn: string, limit: number, filter?: IDataObject): Promise<IDataObject[]> {
-		return (await this.page(list, { filter, sort: [by(dateColumn, 'desc')], columns: [dateColumn] }, sizeOf(limit))).rows;
+	/** The newest rows by one of the list's dates, with that date. With `among`, the newest of the first 100 of these ids. */
+	async newest({ list, dateColumn, filter }: Newest, limit: number, among?: string[]): Promise<IDataObject[]> {
+		const those = among && where('id', 'in', among.slice(0, PAGE_SIZE));
+		const query = { filter: allOf(filter, those), sort: [by(dateColumn, 'desc')], columns: [dateColumn] };
+		return (await this.page(list, query, sizeOf(limit))).rows;
 	}
 
 	/** The whole items of rows that `newest` gave, in the same order. One that is gone by now is left out. */

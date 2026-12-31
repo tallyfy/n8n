@@ -14,10 +14,16 @@ import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workf
 
 import { apiErrorText, httpStatusOf } from '../shared/http';
 import { PROCESSES, TASKS, TASK_COMPLETED, TallyfyLists, sizeOf } from '../shared/TallyfyLists';
-import type { List, SendRequest } from '../shared/TallyfyLists';
+import type { Newest, SendRequest } from '../shared/TallyfyLists';
+
+const LAUNCHED: Newest = { list: PROCESSES, dateColumn: 'started_at' };
+const COMPLETED: Newest = { list: TASKS, dateColumn: 'completed_at', filter: TASK_COMPLETED };
 
 /** The processes that were launched from one blueprint. */
-const launchedFrom = (blueprintId: string) => ({ column: 'template', operator: 'eq', value: blueprintId });
+const launchedFrom = (blueprintId: string): Newest => ({
+	...LAUNCHED,
+	filter: { column: 'template', operator: 'eq', value: blueprintId },
+});
 
 // Cap the number of ids we remember per event so workflow static data stays small.
 const SEEN_CAP = 5000;
@@ -574,16 +580,14 @@ export class TallyfyTrigger implements INodeType {
 		let commentsOf: string | undefined; // the process or the blueprint
 		// A process or a task comes as a row with its id and this date. The trigger asks for the whole
 		// items once more, and only for the ones it starts for.
-		let source: { list: List; dateColumn: string } | undefined;
+		let source: Newest | undefined;
 
 		if (event === 'processLaunched') {
 			const checklistId = this.getNodeParameter('checklistId', '') as string;
-			source = { list: PROCESSES, dateColumn: 'started_at' };
-			items = await lists.newest(PROCESSES, 'started_at', limit, checklistId ? launchedFrom(checklistId) : undefined);
+			source = checklistId ? launchedFrom(checklistId) : LAUNCHED;
 			dedupScope = `runs_${checklistId || 'all'}`;
 		} else if (event === 'taskCompleted') {
-			source = { list: TASKS, dateColumn: 'completed_at' };
-			items = await lists.newest(TASKS, 'completed_at', limit, TASK_COMPLETED);
+			source = COMPLETED;
 			dedupScope = 'tasks_completed';
 		} else if (event === 'taskAssigned') {
 			// The organization's task list has no `assignee` filter, so `assignee=me`, sent until
@@ -599,7 +603,7 @@ export class TallyfyTrigger implements INodeType {
 			commentsOf = this.getNodeParameter(watchType === 'run' ? 'watchRunId' : 'watchChecklistId') as string;
 			let runIds = [commentsOf];
 			if (watchType !== 'run') {
-				const runs = await lists.newest(PROCESSES, 'started_at', limit, launchedFrom(commentsOf));
+				const runs = await lists.newest(launchedFrom(commentsOf), limit);
 				runIds = runs.map((run) => run.id as string);
 			}
 
@@ -620,6 +624,7 @@ export class TallyfyTrigger implements INodeType {
 			dedupScope = `comments_${watchType}`;
 		}
 
+		if (source) items = await lists.newest(source, limit);
 		const whole = async (rows: IDataObject[]) => (source ? await lists.records(source.list, rows) : rows);
 
 		// Manual (test) execution: show the newest items without persisting state.
@@ -630,7 +635,6 @@ export class TallyfyTrigger implements INodeType {
 
 		// De-duplicate client-side by object id (the API ignores every *_since date cursor).
 		const seenKey = `seen_${event}_${dedupScope}`;
-		const seen = staticData[seenKey] as string[] | undefined;
 		const idsOf = (some: IDataObject[]) => some.map((item) => String(item.id)).filter((id) => id !== 'undefined');
 
 		// The comments of every process have one key, so a second one tells whose they are. The state of
@@ -645,20 +649,31 @@ export class TallyfyTrigger implements INodeType {
 		// seen. One of them takes the last place when a process is archived or a task is reopened. So the
 		// date of the oldest item is kept from the first poll on, and what is not after it is not new.
 		const dateOf = (item: IDataObject) => String(item[source?.dateColumn ?? ''] ?? '');
-		const cutOffAt = (known: IDataObject[]) => (items.length < limit ? '' : (known.map(dateOf).sort()[0] ?? ''));
+		const isCutOff = items.length >= limit;
+		const cutOffAt = (known: IDataObject[]) => (isCutOff && known.map(dateOf).sort()[0]) || '';
 		const sinceKey = `${seenKey}_since`;
 
 		// First poll: seed the seen-set so activation does not replay the whole backlog. A first poll
 		// that finds nothing leaves an empty set, so the first item after it is a new one.
-		if (!seen || isAnother) {
+		const before = staticData[seenKey] as string[] | undefined;
+		if (!before || isAnother) {
 			staticData[seenKey] = idsOf(items).slice(0, SEEN_CAP);
 			staticData[sinceKey] = cutOffAt(items);
 			return null;
 		}
 
+		// 1.4.2 kept no date, so it comes from the items that 1.4.2 has seen. Some of them can have left the
+		// list by now: a task that expired is older than the ones that were completed since its deadline.
+		if (staticData[sinceKey] === undefined) {
+			const known = source && isCutOff && before.length ? await lists.newest(source, before.length, before) : [];
+			staticData[sinceKey] = cutOffAt(known);
+		}
+		const since = staticData[sinceKey] as string;
+
+		// Another poll can have come meanwhile, so what is seen is read only now.
+		const seen = staticData[seenKey] as string[];
 		const seenSet = new Set(seen);
 		const isSeen = (item: IDataObject) => seenSet.has(String(item.id));
-		const since = (staticData[sinceKey] ??= cutOffAt(items.filter(isSeen))) as string; // 1.4.2 kept no date
 		const isNew = (item: IDataObject) => !since || dateOf(item) > since;
 		const unseen = items.filter((item) => item && item.id !== undefined && !isSeen(item));
 		if (!unseen.length) return null;
