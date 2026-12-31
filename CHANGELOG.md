@@ -82,6 +82,9 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   the workflow. Now the trigger learns your open tasks at its first poll, the newest 5,000 of them. An
   older task starts the workflow only when it becomes one of your open tasks after that, because
   somebody assigns it to you, reopens it or restores it. (#75)
+- **A Tallyfy Trigger in Polling mode no longer starts twice for an item that stays on the list for very
+  long.** It remembers 5,000 items, and it forgot one that was still there when 5,000 newer ones had
+  come. On a process or blueprint with more than 5,000 comments it started for old ones at every poll.
 - **Comment Or Issue Added no longer starts for old comments when you point it at another process or
   blueprint.** The first poll after the change now learns which comments are there.
 

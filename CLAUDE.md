@@ -140,8 +140,9 @@ Job resource, counted from the operation lists in `nodes/Tallyfy/Tallyfy.node.ts
   out. A test that only compares a request with a literal would have passed with the fault of #63 in
   it. The trigger tests start from the state that 1.4.2 stored, because an active workflow keeps it
   through an update: never rename a `seen_` key. The API has no date of assignment, and a task can be
-  assigned long after it was created. So Task Assigned To Me stores the ids of all the user's older
-  tasks, and no date (#75). A poll asks for ids and dates, and then once for the
+  assigned long after it was created. So Task Assigned To Me stores the ids of the user's older tasks,
+  and no date (#75). The state holds 5,000 ids. The ids of the whole list go in front at each store, so
+  that an item on the list never falls out and starts again. A poll asks for ids and dates, and then once for the
   whole items it starts for. The ids go into the state before that, because the next poll can come in
   the meantime. With `TALLYFY_LIVE=1` the Status tests count each list on a real API.
 - **Deferred lint rules**: `.eslintrc.json` disables six `n8n-nodes-base` rules that would force user-visible UI/behavior changes (option-sorting, maxValue removal, color widget, error classes) plus the URL-mangling `cred-class-field-documentation-url-miscased`. Re-enable during the `@n8n/node-cli` verified-node re-scaffold (issue #4 phase 2).

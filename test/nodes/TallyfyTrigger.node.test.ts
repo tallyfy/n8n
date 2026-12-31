@@ -272,6 +272,22 @@ describe('TallyfyTrigger - polling for processes and completed tasks', () => {
 
 // An active workflow keeps its state when the package is updated, so the ids that 1.4.2 stored must
 // count as seen, and an item from before them must not start the workflow.
+describe('TallyfyTrigger - polling after 5,000 other items', () => {
+	it.each([
+		['processLaunched', 'seen_processLaunched_runs_all', 'runs', launched],
+		['taskCompleted', 'seen_taskCompleted_tasks_completed', 'tasks', completed],
+		['taskAssigned', 'seen_taskAssigned_tasks_assigned', 'tasks', assigned],
+	])('%s does not start again for one that is still on the list', async (event, seen, list, make) => {
+		const items = [make('stays', '09:00')];
+		const others = Array.from({ length: 4_999 }, (_, i) => `gone${i}`); // they came after it, and left the list again
+		const { poll, staticData } = polling(event, { [list]: items }, {}, { [seen]: [...others, 'stays'] });
+		items.push(make('new', '10:00'));
+		expect(await poll()).toEqual(['new']);
+		expect(staticData[seen]).toHaveLength(5_000);
+		expect(await poll()).toEqual([]);
+	});
+});
+
 describe('TallyfyTrigger - polling goes on from the state that 1.4.2 stored', () => {
 	it('starts for the next new process and for none that 1.4.2 has seen', async () => {
 		const runs = [launched('1', '09:00'), launched('2', '10:00')];
@@ -296,7 +312,7 @@ describe('TallyfyTrigger - polling goes on from the state that 1.4.2 stored', ()
 		runs[2].archived = true;
 		expect(await poll()).toEqual([]);
 		expect(server.sent.filter(({ body }) => body?.record)).toEqual([]); // nothing to ask for whole
-		expect(staticData.seen_processLaunched_runs_all).toEqual(['1', '3', '2']); // it counts as seen from now on
+		expect(staticData.seen_processLaunched_runs_all).toEqual(['2', '1', '3']); // it counts as seen from now on
 		runs[1].archived = true;
 		expect(await poll()).toEqual([]); // the next one moves up, one poll later
 		runs.push(launched('4', '11:00'));
@@ -424,6 +440,16 @@ describe('TallyfyTrigger - polling for comments', () => {
 		expect(await poll('B')).toEqual([]);
 		comments.B.push({ id: 'b3' });
 		expect(await poll('B')).toEqual(['b3']);
+	});
+
+	it('starts for none of the old comments when a process has more than 5,000', async () => {
+		const comments = { A: Array.from({ length: 5_100 }, (_, i) => ({ id: `a${i}` })) };
+		const poll = watching(comments, {});
+		expect(await poll('A')).toEqual([]);
+		expect(await poll('A')).toEqual([]);
+		comments.A.push({ id: 'new' });
+		expect(await poll('A')).toEqual(['new']);
+		expect(await poll('A')).toEqual([]);
 	});
 
 	it('goes on from the comments that 1.4.2 has seen', async () => {
@@ -1099,7 +1125,7 @@ describe('TallyfyTrigger - Task Assigned To Me', () => {
 			complete(tasks[3], tasks[2]);
 			tasks.push(assigned('6', '11:00'));
 			expect(await poll()).toEqual(['6']);
-			expect(staticData[SEEN]).toEqual(['6', '5', '4', '3', '2', '1']);
+			expect(staticData[SEEN]).toEqual(['6', '2', '5', '4', '3', '1']);
 		});
 
 		it('starts for no old one when the seen ones left the list before the first poll', async () => {

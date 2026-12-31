@@ -632,6 +632,7 @@ export class TallyfyTrigger implements INodeType {
 
 		// De-duplicate client-side by object id (the API ignores every *_since date cursor).
 		const seenKey = `seen_${event}_${dedupScope}`;
+		const cap = Math.max(SEEN_CAP, items.length); // a process can have more comments than the cap
 		const idsOf = (some: IDataObject[]) => some.map((item) => String(item.id)).filter((id) => id !== 'undefined');
 
 		// The comments of every process have one key, so a second one tells whose they are. The state of
@@ -659,7 +660,7 @@ export class TallyfyTrigger implements INodeType {
 		const before = staticData[seenKey] as string[] | undefined;
 		if (!before || isAnother) {
 			const there = isAssigned && isCutOff ? await lists.newest(ASSIGNED, SEEN_CAP) : items;
-			staticData[seenKey] = idsOf(there).slice(0, SEEN_CAP);
+			staticData[seenKey] = idsOf(there).slice(0, cap);
 			staticData[sinceKey] = isAssigned ? '' : cutOffAt(items);
 			return null;
 		}
@@ -680,17 +681,18 @@ export class TallyfyTrigger implements INodeType {
 		// are not new go in front, the newest first, so the oldest ones fall out when there are too many.
 		const seenBefore = new Set(staticData[seenKey] as string[]);
 		const known = idsOf(allMine.filter((item) => !isNew(item) || seenBefore.has(String(item.id))));
-		const seen = [...new Set([...known, ...seenBefore])].slice(0, SEEN_CAP);
+		const seen = [...new Set([...known, ...seenBefore])].slice(0, cap);
 		staticData[seenKey] = seen;
 		const seenSet = new Set(seen);
 		const isSeen = (item: IDataObject) => seenSet.has(String(item.id));
 		const unseen = items.filter((item) => item && item.id !== undefined && !isSeen(item));
 		if (!unseen.length) return null;
 
+		// The ids of the whole list go in front, so that none falls out while its item is still on the list.
 		// They are stored before the whole items are asked for, because the next poll can come meanwhile.
 		// One that does not come is taken out again, so that a later poll finds it: the request failed,
 		// or somebody archived it since.
-		staticData[seenKey] = [...idsOf(unseen), ...seen].slice(0, SEEN_CAP);
+		staticData[seenKey] = [...new Set([...idsOf(items), ...seen])].slice(0, cap);
 		const starting = unseen.filter(isNew);
 		let fresh: IDataObject[] = [];
 		try {
