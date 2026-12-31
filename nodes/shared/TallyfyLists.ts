@@ -18,7 +18,7 @@ const FOUND_BY_NAME = 10; // the most the ID Finder gives
 const RETRY_WAIT = 20_000; // requests are counted by the minute, so four tries outlast a full one
 const TRIES = 4;
 const IDS_IN_A_CONDITION = 100;
-const CONDITIONS_IN_A_FILTER = 40;
+const CONDITIONS_IN_A_FILTER = 40; // the API takes 50, and the other Filters need some of them
 const IDS_IN_A_FILTER = IDS_IN_A_CONDITION * CONDITIONS_IN_A_FILTER;
 
 /** Sends one request as the connected user. The path starts after `/organizations/{org}`. */
@@ -29,12 +29,12 @@ export type SendRequest = (
 	qs?: IDataObject,
 ) => Promise<IDataObject>;
 
-/** The node's Filters, with the values a saved workflow holds. */
+/** The node's Filters, with the values a saved workflow holds. An expression can make one null. */
 export interface ListFilters {
-	q?: string;
-	status?: string;
-	tag?: string;
-	sort?: string;
+	q?: string | null;
+	status?: string | null;
+	tag?: string | null;
+	sort?: string | null;
 }
 
 /** What to ask a query route for. */
@@ -190,7 +190,7 @@ export const MEMBERS: List = {
 };
 
 /** A Limit as a page size, which is a whole number from 1 to 100. */
-const sizeOf = (limit: number) => Math.min(Math.max(Math.floor(limit), 1), PAGE_SIZE);
+export const sizeOf = (limit: number) => Math.min(Math.max(Math.floor(limit), 1), PAGE_SIZE);
 
 /** The whole items of these rows, in the same order. One that the user can no longer read has a record of null. */
 function recordsOf(rows: IDataObject[]): IDataObject[] {
@@ -213,12 +213,12 @@ export function statusIn<T>(list: { name: string; statuses?: Record<string, T> }
 }
 
 /** The order that a Sort By option asks for, or undefined when the list has no column for it. */
-function sortBy(list: List, option = ''): IDataObject[] | undefined {
-	const column = list.sortColumns?.[option.replace('-', '')];
+function sortBy(list: List, option?: string | null): IDataObject[] | undefined {
+	const column = option && list.sortColumns?.[option.replace('-', '')];
 	return column ? [by(column, option.startsWith('-') ? 'desc' : 'asc')] : undefined;
 }
 
-/** The rows that name one of these. A condition takes 100 ids, and a filter 50 conditions. */
+/** The rows that name one of these, with 100 ids to a condition. */
 function namesOneOf(column: string, rows: IDataObject[]): IDataObject[] {
 	const ids = rows.map((row) => String(row.id));
 	const conditions: IDataObject[] = [];
@@ -277,7 +277,7 @@ export class TallyfyLists {
 		return { data, meta };
 	}
 
-	/** The first items with a text in their name. Its `meta` is shown only when there are none. */
+	/** The first items that a search for this text gives. Its `meta` is shown only when there are none. */
 	async findByName(list: List, text: string): Promise<IDataObject> {
 		const query = { ...(await this.search(list, text)), record: true };
 		const data = recordsOf((await this.page(list, query, FOUND_BY_NAME)).rows);
@@ -333,14 +333,14 @@ export class TallyfyLists {
 		};
 	}
 
-	private async search(list: List, text = '', archived?: IDataObject): Promise<Query> {
-		const wanted = String(text).trim();
+	private async search(list: List, text?: string | null, archived?: IDataObject): Promise<Query> {
+		const wanted = String(text ?? '').trim();
 		if (!wanted || !list.searchColumns) return {};
 		if (list.idInSearch?.test(wanted)) return { search: wanted };
 		const matches = list.searchColumns.map((column) => where(column, 'contains', wanted));
 		if (list.inProcesses) {
-			// A task is also found by the name of its process. When more processes have the text than a filter
-			// takes, the API's own search does it. That one finds a task by its description too.
+			// A task is also found by the name of its process. When more processes have the text than fit in
+			// the filter, the API's own search does it. That one finds a task by its description too.
 			const named = { filter: allOf(where('name', 'contains', wanted), archived) };
 			const processes = await this.everyRow(PROCESSES, named, IDS_IN_A_FILTER);
 			if (processes.length > IDS_IN_A_FILTER) return { search: wanted };
@@ -350,8 +350,8 @@ export class TallyfyLists {
 	}
 
 	/** The rows with the tags that a comma-separated text names, by title or by id. */
-	private async tagged(list: List, text = ''): Promise<IDataObject | undefined | 'none'> {
-		const names = String(text).split(',').map((name) => name.trim()).filter(Boolean);
+	private async tagged(list: List, text?: string | null): Promise<IDataObject | undefined | 'none'> {
+		const names = String(text ?? '').split(',').map((name) => name.trim()).filter(Boolean);
 		if (!names.length || !list.tags) return undefined;
 		const operator = list.tags === 'containing' ? 'contains' : 'eq';
 		const named = names.map((name) =>

@@ -196,11 +196,12 @@ describe('TallyfyTrigger - polling for processes and completed tasks', () => {
 		expect(await new TallyfyTrigger().poll.call(ctx)).toBeNull();
 	});
 
-	it('takes a Limit above 100 for 100, which is all that a page gives', async () => {
-		const runs = Array.from({ length: 101 }, (_, i) => launched(String(i + 100), `${10 + Math.floor(i / 60)}:${String(i % 60).padStart(2, '0')}`));
-		const { poll } = polling('processLaunched', { runs }, { limit: 200 });
+	// An expression can give any number.
+	it.each([[200, 100], [2.5, 2]])('takes a Limit of %s for %s, which is what the page gives', async (limit, size) => {
+		const runs = Array.from({ length: size + 1 }, (_, i) => launched(String(i + 100), `${10 + Math.floor(i / 60)}:${String(i % 60).padStart(2, '0')}`));
+		const { poll } = polling('processLaunched', { runs }, { limit });
 		expect(await poll()).toEqual([]);
-		runs[100].archived = true; // so the oldest one takes the last place
+		runs[size].archived = true; // so the oldest one takes the last place
 		expect(await poll()).toEqual([]);
 	});
 

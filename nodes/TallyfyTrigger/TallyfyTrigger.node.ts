@@ -13,7 +13,7 @@ import type {
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
 import { apiErrorText } from '../shared/http';
-import { PROCESSES, TASKS, TallyfyLists, statusIn } from '../shared/TallyfyLists';
+import { PROCESSES, TASKS, TallyfyLists, sizeOf, statusIn } from '../shared/TallyfyLists';
 import type { List, SendRequest } from '../shared/TallyfyLists';
 
 /** The processes that were launched from one blueprint. */
@@ -557,7 +557,7 @@ export class TallyfyTrigger implements INodeType {
 		const organizationId = credentials.organizationId as string;
 
 		const event = this.getNodeParameter('event') as string;
-		const limit = Math.min(this.getNodeParameter('limit', 50) as number, 100); // a page gives no more
+		const limit = sizeOf(this.getNodeParameter('limit', 50) as number);
 		const staticData = this.getWorkflowStaticData('node') as IDataObject;
 		const isManual = this.getMode() === 'manual';
 

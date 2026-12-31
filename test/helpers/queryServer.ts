@@ -138,7 +138,8 @@ export class QueryServer {
 		const archived = conditions.some((condition) => condition.column === 'archived');
 		const found = table.rows
 			.filter((row) => (archived || !row.archived) && matches(row, body.filter as IDataObject))
-			.filter((row) => !body.search || [row.id, row.number].some((one) => same(one, body.search)) || OPERATORS.contains([row.title, row.description], body.search))
+			.filter((row) => !body.search || [row.id, row.number].some((one) => same(one, body.search))
+				|| OPERATORS.contains([row.title, row.description, (row.process as IDataObject)?.label], body.search))
 			.sort((a, b) => {
 				for (const { column, dir } of [...sort, { column: 'id', dir: 'asc' }] as Array<Record<string, string>>) {
 					const [x, y] = [a[column] ?? '', b[column] ?? ''];

@@ -3664,9 +3664,9 @@ export class Tallyfy implements INodeType {
 					show: {
 						operation: ['getAll', 'getMyTasks', 'getUserTasks', 'getGuestTasks'],
 					},
-					// GET recurring-jobs reads none of these; its one filter is Only Jobs I Created.
+					// GET recurring-jobs reads none of these; its one filter is Only Jobs I Created. Folders have none.
 					hide: {
-						resource: ['scheduledJob'],
+						resource: ['folder', 'scheduledJob'],
 					},
 				},
 				options: [
@@ -3674,6 +3674,12 @@ export class Tallyfy implements INodeType {
 						displayName: 'Search',
 						name: 'q',
 						type: 'string',
+						displayOptions: {
+							// This list has no search.
+							hide: {
+								'/operation': ['getUserTasks'],
+							},
+						},
 						default: '',
 						description: 'Search query',
 					},

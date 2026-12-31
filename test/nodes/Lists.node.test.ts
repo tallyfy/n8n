@@ -374,23 +374,26 @@ describe('The Status filter (#63)', () => {
 		const load = (resource: string, operation = 'getAll') =>
 			NodeHelpers.getNodeParameters(
 				description.properties,
-				{ ...all(resource, { status: 'completed', tag: 'HR' }, operation) } as INodeParameters,
+				{ ...all(resource, { q: 'Ana', status: 'completed', tag: 'HR' }, operation) } as INodeParameters,
 				true,
 				false,
 				{ typeVersion: 1 },
 				description,
 			) as INodeParameters;
 		for (const resource of ['process', 'blueprint', 'task']) {
-			expect(load(resource).filters).toEqual({ status: 'completed', tag: 'HR' });
+			expect(load(resource).filters).toEqual({ q: 'Ana', status: 'completed', tag: 'HR' });
 		}
 		// These lists have no status and no tags to filter by, so n8n does not offer either there.
 		for (const resource of ['guest', 'tag', 'group', 'user']) {
-			expect(load(resource).filters).toEqual({});
+			expect(load(resource).filters).toEqual({ q: 'Ana' });
 		}
 		// The tasks of one person have a status, but Tallyfy can't filter them by tags.
-		for (const operation of ['getGuestTasks', 'getMyTasks', 'getUserTasks']) {
-			expect(load('task', operation).filters).toEqual({ status: 'completed' });
+		for (const operation of ['getGuestTasks', 'getMyTasks']) {
+			expect(load('task', operation).filters).toEqual({ q: 'Ana', status: 'completed' });
 		}
+		// Get User Tasks has no search, and folders have no filters at all.
+		expect(load('task', 'getUserTasks').filters).toEqual({ status: 'completed' });
+		expect(load('folder')).not.toHaveProperty('filters');
 	});
 
 	it.each(['guest', 'tag', 'group', 'user'])('%s ignores a Status and a Tags value that was saved', async (resource) => {
@@ -442,6 +445,13 @@ describe('Search', () => {
 		expect(ids((await run(all(resource, { q }))).items)).toEqual(expected);
 	});
 
+	it.each([null, undefined, '', ' '])('a filter that an expression makes %p is left out, as before', async (nothing) => {
+		const filters = { q: nothing, status: nothing?.trim(), tag: nothing, sort: nothing } as IDataObject;
+		expect(ids((await run(all('process', filters))).items)).toEqual(['p1', 'p2', 'p3']);
+		const found = await run({ resource: 'idFinder', operation: 'findProcessId', searchTerm: nothing });
+		expect(found.items).toHaveLength(3);
+	});
+
 	it('sends an id or a number as a search, which finds the one it names', async () => {
 		for (const q of ['process-12', '#process-12', 'd'.repeat(32)]) {
 			const { server } = await run(all('process', { q }));
@@ -461,8 +471,9 @@ describe('Search', () => {
 
 	it('leaves the search to the API when more processes have the text than a filter takes', async () => {
 		const server = manyProcesses(4_200);
-		server.tables['/tasks'] = { rows: [task('t1', { description: 'Close the process' }), task('t2')], record: whole };
-		expect(ids((await run(all('task', { q: 'process' }), server)).items)).toEqual(['t1']);
+		const inProcess = { process: { id: 'p4200', label: 'Process p4200' } };
+		server.tables['/tasks'] = { rows: [task('t1', { description: 'Close the process' }), task('t2'), task('t3', inProcess)], record: whole };
+		expect(ids((await run(all('task', { q: 'process' }), server)).items)).toEqual(['t1', 't3']);
 		expect(server.queries('/runs')).toHaveLength(41); // and does not read them to the end
 		expect(server.queries('/tasks')).toEqual([expect.objectContaining({ search: 'process' })]);
 	});

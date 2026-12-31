@@ -89,10 +89,12 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   does not pass on a guess.
 - Items with a date in the same second can come in another order.
 - Blueprint > List Steps and Process > Get Tasks give all of it as one page in `meta.pagination`.
-- Status and Tags are no longer offered for users, guests, groups and tags, nor Tags for the tasks of
-  one guest or one member. They had no effect there.
-- Search on tasks looks in the names of tasks and of their processes, as before. When more than 4,000
-  processes have the text in their name, it also finds tasks that have it in their description.
+- Filters that had no effect are no longer offered: Status and Tags for users, guests, groups and
+  tags, Tags for the tasks of one guest or one member, Search for Get User Tasks, and all of them for
+  folders.
+- Task > Get Many and Find Task ID search in the names of tasks and of their processes, as before. When
+  more than 4,000 processes have the text in their name, they also find tasks that have it in their
+  description.
 
 ## [1.4.2] - 2026-11-19
 
