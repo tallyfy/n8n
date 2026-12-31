@@ -633,6 +633,28 @@ describe('A word of the API in Status', () => {
 		expect(items).toMatchObject([{ data: [], meta: { pagination: { total: 0, per_page: 5 }, visible_tasks_total: 4 } }]);
 	});
 
+	it.each([
+		['task', 'archived,complete', 'Tasks'],
+		['task', 'all,archived', 'Tasks'],
+		['blueprint', 'active,archived', 'Blueprints'],
+		['blueprint', 'archived,issue', 'Blueprints'],
+	])('%s: %s is an error, because the API reads either the archived ones or the others', async (resource, status, name) => {
+		await expect(run(all(resource, { status }), new QueryServer(words()))).rejects.toThrow(
+			`${name} take the status "archived" only on its own.`,
+		);
+	});
+
+	it('takes archived together with another status where an item has to meet both, and where nothing is archived', async () => {
+		const server = new QueryServer({ '/runs': { rows: [
+			process('done', { status: 'complete' }),
+			process('put-away', { status: 'complete', archived: true }),
+			process('stopped', { status: 'active', archived: true }),
+		], record: whole } });
+		expect(ids((await run(all('process', { status: 'archived,complete' }), server)).items)).toEqual(['put-away']);
+		const ofGuest = all('task', { status: 'archived,complete' }, 'getGuestTasks', { guestId: 'G1' });
+		expect(ids((await run(ofGuest, new QueryServer(words()))).items)).toEqual(['done']);
+	});
+
 	it('names the options, not the words, when it has no such status', async () => {
 		await expect(run(all('process', { status: 'complete,nonsense' }))).rejects.toThrow(
 			/^Processes have no status "nonsense"\. Choose one of: active, archived, completed, issue\.$/,

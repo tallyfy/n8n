@@ -358,6 +358,10 @@ export const statusOfMemberTasks = (text: unknown): string =>
 function statusOf(list: List, text: unknown): Status {
 	const statuses = list.apiStatuses ? partsOf(text).map((word) => statusIn(list, word)) : [];
 	if (statuses.length < 2) return statuses[0] ?? 'every';
+	if (statuses.includes(ARCHIVED) && !list.needsEveryStatus) {
+		// The API reads either the archived ones or the others.
+		throw new Error(`${list.name} take the status "archived" only on its own.`);
+	}
 	const [decides, addsNothing]: Status[] = list.needsEveryStatus ? ['none', 'every'] : ['every', 'none'];
 	if (statuses.includes(decides)) return decides;
 	const conditions = statuses.filter((status) => typeof status === 'object');

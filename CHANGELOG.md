@@ -73,7 +73,9 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   comment.
 - **New Process Launched and Task Completed no longer start for an old item that moves up in the
   list.** When a process was archived or a task was reopened, an older one took the last place in the
-  list and started the workflow. A higher Limit did the same.
+  list and started the workflow. A higher Limit did the same. This holds for items from before the
+  trigger's first poll. One that was skipped later, because more new ones came between two polls than
+  the Limit takes, can still start the workflow when it moves up.
 - **Comment Or Issue Added no longer starts for old comments when you point it at another process or
   blueprint.** The first poll after the change now learns which comments are there.
 
@@ -105,6 +107,8 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 - A tag status from an expression that Tallyfy's API doesn't have stops the workflow with an error, and
   so does `archivedTemplates`, which the node can no longer filter by. The other words, such as
   `special` and `activeProcesses`, go on working.
+- Archived together with another status, such as `archived,complete` from an expression, stops the
+  workflow with an error on blueprints and tasks. The archived ones were left out without a word.
 - Filters that had no effect are no longer offered: Status for users, guests and groups, Tags for
   users, guests, groups, tags and the tasks of one guest or one member, Search for Get User Tasks, and
   all of them for folders.
