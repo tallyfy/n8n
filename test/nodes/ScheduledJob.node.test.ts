@@ -223,7 +223,7 @@ describe('Scheduled Job: Get Many', () => {
 
 	it('hides the shared Filters collection, which GET recurring-jobs does not read', () => {
 		const filters = new Tallyfy().description.properties.find((p) => p.name === 'filters') as INodeProperties;
-		expect(filters.displayOptions?.hide?.resource).toEqual(['scheduledJob']);
+		expect(filters.displayOptions?.hide?.resource).toContain('scheduledJob');
 		// The other resources still see it.
 		expect(filters.displayOptions?.show?.operation).toContain('getAll');
 	});

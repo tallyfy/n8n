@@ -48,6 +48,74 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 `test/scripts/check-changelog.test.ts`.
 
 ## [Unreleased]
+### Fixed
+- **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
+  processes, went out under a name that the API doesn't know. The API ignored them, so the list
+  came back whole or empty. Now Completed gives completed processes and tasks, Archived gives
+  archived ones, and Draft gives the blueprints that are not marked as completed. A workflow that
+  was saved with one of these values gives the right items after the update. Draft on processes and
+  tasks is the exception, see below. (#63)
+- **Return All gives each item once.** The node went by page number, so an item could come twice or
+  be left out when the list changed in the meantime. It now goes from page to page by a cursor. One
+  thing can still be missed: an item that somebody edits in the meantime, in a list that is in the
+  order of the last change, as blueprints are. Get My Tasks, Get User Tasks, folders and scheduled
+  jobs still go by page number.
+- **Sort By works on blueprints, tasks, guests, groups, tags and users too.** Only processes were
+  sorted before. Tallyfy can't sort tasks, guests, tags and users by the date of their last change,
+  so Updated Date leaves them in their usual order. On processes it had no effect either. There it now
+  goes by the last activity, such as a finished task or a comment, because finishing a task doesn't
+  change the `last_updated` of a process. The tasks of one member still come in their usual order.
+- **Tags takes names and IDs.** Before, processes took IDs only, and blueprints and tasks took names
+  only.
+- **Search works on groups and on the tasks of a guest.**
+- **Process > Get Tasks gives every task.** It gave the first 10.
+- **A Tallyfy Trigger in Polling mode starts for the first item after a poll that found nothing.** It
+  took that item for a part of the backlog. This holds for a new process, a completed task and a
+  comment.
+- **New Process Launched and Task Completed no longer start for an old item that moves up in the
+  list.** When a process was archived or a task was reopened, an older one took the last place in the
+  list and started the workflow. A higher Limit did the same. This holds for items from before the
+  trigger's first poll. One that was skipped later, because more new ones came between two polls than
+  the Limit takes, can still start the workflow when it moves up.
+- **Comment Or Issue Added no longer starts for old comments when you point it at another process or
+  blueprint.** The first poll after the change now learns which comments are there.
+
+### Changed
+- **A workflow with the status Draft on processes or tasks stops with an error.** Processes and tasks
+  have no drafts. The filter was ignored, so the workflow went on with every process or task, as if
+  nothing had been chosen. This holds for the tasks of one guest or one member too, and for a status
+  from an expression that Tallyfy doesn't have. Choose another Status, such as Active, or remove the
+  filter if you want every item. Issue on blueprints and Archived on the tasks of one guest or one
+  member still give an empty list. (#63)
+- A Limit from an expression that gives no number, such as null or an empty text, counts as 50, the
+  value that a new node starts with. It counted as 20 or 10.
+- Get Many, Get Guest Tasks, Get Tasks, List Steps, the ID Finder and the trigger in Polling mode wait
+  20 seconds when the API answers that there were too many requests, or fails to answer. Then they
+  ask again, up to three times. The lists of folders, scheduled jobs and one member's tasks, and Find
+  Form Field ID, give an error, as before.
+- When the API refuses a list, for example because the Search text is too long, the error says why.
+- **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. It was the
+  address of the next page. To get the rest of a list, use Return All. An item has the fields that it
+  had.
+- **`total`, `total_pages` and `visible_tasks_total` can be null** in the `meta` of a list with a
+  Limit, when there are very many items to count. The API stops counting after a moment, and the node
+  does not pass on a guess.
+- Find Task ID no longer has `visible_tasks_total` in its `meta` when it finds nothing.
+- Items with a date in the same second can come in another order. In a list that goes from the last to
+  the first, an item without a value, such as a task without a deadline, comes at the end and not at
+  the start.
+- Blueprint > List Steps and Process > Get Tasks give all of it as one page in `meta.pagination`.
+- A tag status from an expression that Tallyfy's API doesn't have stops the workflow with an error, and
+  so does `archivedTemplates`, which the node can no longer filter by. The other words, such as
+  `special` and `activeProcesses`, go on working.
+- Archived together with another status, such as `archived,complete` from an expression, stops the
+  workflow with an error on blueprints and tasks. The archived ones were left out without a word.
+- Filters that had no effect are no longer offered: Status for users, guests and groups, Tags for
+  users, guests, groups, tags and the tasks of one guest or one member, Search for Get User Tasks, and
+  all of them for folders.
+- Task > Get Many and Find Task ID search in the names of tasks and of their processes, as before. When
+  more than 4,000 processes have the text in their name, they also find tasks that have it in their
+  description.
 
 ## [1.4.2] - 2026-11-19
 

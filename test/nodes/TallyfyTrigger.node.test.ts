@@ -1,4 +1,5 @@
 import type {
+	IDataObject,
 	INode,
 	INodeExecutionData,
 	INodeParameters,
@@ -6,9 +7,15 @@ import type {
 	INodeTypes,
 	IWebhookResponseData,
 } from 'n8n-workflow';
-import { NodeApiError, NodeHelpers, NodeOperationError, Workflow, cronNodeOptions } from 'n8n-workflow';
+import { NodeApiError, NodeHelpers, NodeOperationError, Workflow, cronNodeOptions, sleep } from 'n8n-workflow';
 import { TallyfyTrigger } from '../../nodes/TallyfyTrigger/TallyfyTrigger.node';
 import { createContextMock, requestAt } from '../helpers/mocks';
+import { HttpFailure, QueryServer } from '../helpers/queryServer';
+
+jest.mock('n8n-workflow', () => ({
+	...jest.requireActual<object>('n8n-workflow'),
+	sleep: jest.fn(async () => undefined),
+}));
 
 const BASE = 'https://go.tallyfy.com/api';
 const ORG = 'ORG123';
@@ -23,53 +30,382 @@ describe('TallyfyTrigger - polling', () => {
 		expect(result).toBeNull();
 		expect(httpMock).not.toHaveBeenCalled();
 	});
+});
 
-	it('seeds on the first poll, then fires only for new items, deduping repeats by id', async () => {
-		const { ctx, httpMock, staticData } = createContextMock({
-			triggerStyle: true,
-			mode: 'trigger',
-			params: { mode: 'polling', event: 'processLaunched', limit: 50 },
-			httpResponses: [
-				{ data: [{ id: '1' }, { id: '2' }] }, // poll 1
-				{ data: [{ id: '3' }, { id: '1' }, { id: '2' }] }, // poll 2: only '3' is new
-				{ data: [{ id: '3' }, { id: '1' }, { id: '2' }] }, // poll 3: nothing new
-			],
+/** `HH:mm` on one day, as Tallyfy writes a date. */
+const at = (time: string) => `2026-01-01T${time}:00Z`;
+
+const launched = (id: string, time: string, blueprint = 'B1'): IDataObject => ({
+	id, name: `Process ${id}`, started_at: at(time), status: 'active', archived: false, tags: [], template: { id: blueprint },
+});
+
+const completed = (id: string, time: string | null): IDataObject => ({
+	id, title: `Task ${id}`, status: time ? 'completed' : 'not-started', process: { id: 'P1' }, archived: false,
+	completed_at: time && at(time),
+});
+
+/** A record has more fields than a row, such as the kick-off answers. */
+const record = (row: IDataObject) => ({ id: row.id, prerun: [`answers of ${row.id}`] });
+
+/** Tallyfy with these processes and tasks, and a trigger that keeps its state between polls. */
+function polling(event: string, data: { runs?: IDataObject[]; tasks?: IDataObject[] }, params: IDataObject = {}, staticData: IDataObject = {}) {
+	const server = new QueryServer({
+		'/runs': { rows: data.runs ?? [], record },
+		'/tasks': { rows: data.tasks ?? [], record },
+	});
+	const poll = async (mode = 'trigger'): Promise<unknown[]> => {
+		const { ctx } = createContextMock({
+			triggerStyle: true, mode, params: { mode: 'polling', event, limit: 50, ...params }, httpImpl: server.handle, staticData,
 		});
-		const trigger = new TallyfyTrigger();
+		const result = await new TallyfyTrigger().poll.call(ctx);
+		return result ? result[0].map((item) => item.json.id) : [];
+	};
+	return { server, poll, staticData };
+}
 
-		// Poll 1: activation must not replay the backlog -> returns null and seeds the seen-set.
-		const first = await trigger.poll.call(ctx);
-		expect(first).toBeNull();
-		expect(staticData.seen_processLaunched_runs_all).toEqual(['1', '2']);
-		// The list request is newest-first and org-scoped.
-		const opts = requestAt(httpMock, 0);
-		expect(opts.method).toBe('GET');
-		expect(opts.url).toBe(`${BASE}/organizations/${ORG}/runs`);
-		expect(opts.qs).toEqual({ sort: '-created_at', per_page: 50 });
+describe('TallyfyTrigger - polling for processes and completed tasks', () => {
+	it('starts for nothing on the first poll, then once for each new process', async () => {
+		const runs = [launched('1', '09:00'), launched('2', '10:00')];
+		const { poll, staticData, server } = polling('processLaunched', { runs });
+		expect(await poll()).toEqual([]);
+		expect(staticData.seen_processLaunched_runs_all).toEqual(['2', '1']);
 
-		// Poll 2: only the genuinely new id fires; the two repeats are deduped out.
-		const second = (await trigger.poll.call(ctx)) as INodeExecutionData[][];
-		expect(second[0]).toHaveLength(1);
-		expect(second[0][0].json).toEqual({ id: '3' });
-		expect(staticData.seen_processLaunched_runs_all).toEqual(['3', '1', '2']);
-
-		// Poll 3: nothing new -> null.
-		expect(await trigger.poll.call(ctx)).toBeNull();
-		expect(httpMock).toHaveBeenCalledTimes(3);
+		runs.push(launched('3', '11:00'));
+		expect(await poll()).toEqual(['3']);
+		expect(await poll()).toEqual([]);
+		// A poll looks at ids and dates. Only the new one is asked for whole, in one more query.
+		const whole = { column: 'id', operator: 'in', value: ['3'] };
+		expect(server.sent.map(({ body }) => (body?.record ? body.filter : body?.columns))).toEqual([
+			['started_at'], ['started_at'], whole, ['started_at'],
+		]);
 	});
 
-	it('in manual (test) mode returns the newest items without persisting dedup state', async () => {
-		const { ctx, httpMock, staticData } = createContextMock({
-			triggerStyle: true,
-			mode: 'manual',
-			params: { mode: 'polling', event: 'processLaunched', limit: 50 },
-			httpResponses: [{ data: [{ id: '1' }, { id: '2' }] }],
+	it('leaves out one that was deleted between the poll and its record', async () => {
+		const runs = [launched('1', '09:00')];
+		const { poll, server } = polling('processLaunched', { runs });
+		await poll();
+		runs.push(launched('2', '10:00'), launched('3', '11:00'), launched('4', '12:00'));
+		server.tables['/runs'].record = (row) => (row.id === '2' ? null : record(row));
+		server.before = ({ body }) => {
+			if (body?.record) runs.splice(3, 1); // 4 is gone from the list, and 2 from under it
+		};
+		expect(await poll()).toEqual(['3']);
+	});
+
+	it('starts later for one that was archived between the poll and its record, once it is back', async () => {
+		const runs = [launched('1', '09:00')];
+		const { poll, server, staticData } = polling('processLaunched', { runs });
+		await poll();
+		runs.push(launched('2', '10:00'), launched('3', '11:00'));
+		server.before = ({ body }) => {
+			if (body?.record) runs[1].archived = true;
+		};
+		expect(await poll()).toEqual(['3']);
+		expect(staticData.seen_processLaunched_runs_all).toEqual(['3', '1']);
+		server.before = () => undefined;
+		expect(await poll()).toEqual([]);
+		runs[1].archived = false;
+		expect(await poll()).toEqual(['2']);
+		expect(await poll()).toEqual([]);
+	});
+
+	it('starts with the whole record, newest first', async () => {
+		const runs = [launched('1', '09:00')];
+		const { server, staticData } = polling('processLaunched', { runs });
+		const { ctx } = createContextMock({
+			triggerStyle: true, params: { mode: 'polling', event: 'processLaunched', limit: 50 }, httpImpl: server.handle, staticData,
 		});
+		await new TallyfyTrigger().poll.call(ctx);
+		runs.push(launched('2', '10:00'), launched('3', '11:00'));
 		const result = (await new TallyfyTrigger().poll.call(ctx)) as INodeExecutionData[][];
-		expect(result[0].map((i) => i.json)).toEqual([{ id: '1' }, { id: '2' }]);
-		expect(httpMock).toHaveBeenCalledTimes(1);
-		// No seen-set is written during a manual test run.
-		expect(Object.keys(staticData)).toHaveLength(0);
+		expect(result[0].map((item) => item.json)).toEqual([
+			{ id: '3', prerun: ['answers of 3'] },
+			{ id: '2', prerun: ['answers of 2'] },
+		]);
+	});
+
+	it('Task Completed starts for completed tasks only, newest completion first', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', null), completed('3', null)];
+		const { poll, server } = polling('taskCompleted', { tasks }, { limit: 25 });
+		expect(await poll()).toEqual([]);
+		Object.assign(tasks[2], completed('3', '10:00'));
+		Object.assign(tasks[1], completed('2', '11:00'));
+		expect(await poll()).toEqual(['2', '3']);
+		expect(server.queries('/tasks')[0]).toMatchObject({ page_size: 25, sort: [{ column: 'completed_at', dir: 'desc' }] });
+	});
+
+	it('watches one blueprint when it has one', async () => {
+		const runs = [launched('1', '09:00')];
+		const { poll } = polling('processLaunched', { runs }, { checklistId: 'B2' });
+		expect(await poll()).toEqual([]);
+		runs.push(launched('2', '10:00'), launched('3', '10:30', 'B2'));
+		expect(await poll()).toEqual(['3']);
+	});
+
+	it('starts for the first item ever, after polls that found nothing', async () => {
+		const runs: IDataObject[] = [];
+		const { poll } = polling('processLaunched', { runs });
+		expect(await poll()).toEqual([]);
+		expect(await poll()).toEqual([]);
+		runs.push(launched('1', '09:00'));
+		expect(await poll()).toEqual(['1']);
+	});
+
+	it('a test run gives the newest items and stores nothing', async () => {
+		const runs = [launched('1', '09:00'), launched('2', '10:00'), launched('3', '11:00')];
+		const { poll, staticData } = polling('processLaunched', { runs }, { limit: 2 });
+		expect(await poll('manual')).toEqual(['3', '2']);
+		expect(staticData).toEqual({});
+	});
+
+	it('tries the same items again when one of them could not be read', async () => {
+		const runs = [launched('1', '09:00')];
+		const { poll, server, staticData } = polling('processLaunched', { runs });
+		await poll();
+		runs.push(launched('2', '10:00'));
+		server.before = ({ body }) => {
+			if (body?.record) throw new HttpFailure('500', 'down for a moment');
+		};
+		await expect(poll()).rejects.toMatchObject({ httpCode: '500' });
+		expect(staticData.seen_processLaunched_runs_all).toEqual(['1']);
+		server.before = () => undefined;
+		expect(await poll()).toEqual(['2']);
+	});
+
+	it('starts for a new one when every seen one on the list is completed again after it', async () => {
+		const tasks = [completed('0', '08:00'), completed('1', '10:00'), completed('2', '10:30'), completed('3', null)];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 });
+		expect(await poll()).toEqual([]);
+		Object.assign(tasks[3], completed('3', '11:00'));
+		Object.assign(tasks[1], completed('1', '12:00'));
+		expect(await poll()).toEqual(['3']); // the list is 1 and 3 now
+	});
+
+	// Tallyfy saves a task that expires some minutes late, with its deadline as the date.
+	it.each([50, 2])('starts for a task that expired before the last one it started for, with a Limit of %s', async (limit) => {
+		const tasks = [completed('1', '09:00'), completed('2', '09:30')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit });
+		expect(await poll()).toEqual([]);
+		tasks.push(completed('3', '10:03'));
+		expect(await poll()).toEqual(['3']);
+		tasks.push(completed('4', '10:01'));
+		expect(await poll()).toEqual(['4']);
+		expect(await poll()).toEqual([]);
+	});
+
+	it('starts for a task that expired before the first poll and is saved after it', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '09:30'), completed('3', '09:40')];
+		const full = polling('taskCompleted', { tasks }, { limit: 3 });
+		const notFull = polling('taskCompleted', { tasks }, { limit: 4 });
+		expect(await full.poll()).toEqual([]);
+		expect(await notFull.poll()).toEqual([]);
+		tasks.push(completed('4', '09:35'));
+		expect(await full.poll()).toEqual(['4']);
+		tasks[3] = completed('4', '08:00'); // older than every one that was there
+		expect(await notFull.poll()).toEqual(['4']);
+	});
+
+	it('does not start for what was there before the first poll, however it comes into the list', async () => {
+		const runs = ['1', '2', '3', '4', '5'].map((id) => launched(id, `0${id}:00`));
+		const { server, staticData, poll } = polling('processLaunched', { runs }, { limit: 2 });
+		expect(await poll()).toEqual([]);
+		runs[4].archived = true;
+		expect(await poll()).toEqual([]);
+		runs[3].archived = true;
+		runs.push(launched('6', '09:00'));
+		expect(await poll()).toEqual(['6']);
+		const { ctx } = createContextMock({ // and with a higher Limit
+			triggerStyle: true, params: { mode: 'polling', event: 'processLaunched', limit: 50 }, httpImpl: server.handle, staticData,
+		});
+		expect(await new TallyfyTrigger().poll.call(ctx)).toBeNull();
+	});
+
+	// An expression can give any number.
+	it.each([[200, 100], [2.5, 2]])('takes a Limit of %s for %s, which is what the page gives', async (limit, size) => {
+		const runs = Array.from({ length: size + 1 }, (_, i) => launched(String(i + 100), `${10 + Math.floor(i / 60)}:${String(i % 60).padStart(2, '0')}`));
+		const { poll } = polling('processLaunched', { runs }, { limit });
+		expect(await poll()).toEqual([]);
+		runs[size].archived = true; // so the oldest one takes the last place
+		expect(await poll()).toEqual([]);
+	});
+
+	it.each([null, '', undefined, 0, 'many'])('starts for every new item when the Limit is %p', async (limit) => {
+		const runs = [launched('1', '09:00')];
+		const { poll } = polling('processLaunched', { runs }, { limit });
+		expect(await poll()).toEqual([]);
+		runs.push(launched('2', '10:00'), launched('3', '11:00'), launched('4', '12:00'));
+		expect(await poll()).toEqual(['4', '3', '2']);
+	});
+
+	it('starts once when two polls overlap', async () => {
+		const runs = [launched('1', '09:00')];
+		const { poll, staticData } = polling('processLaunched', { runs });
+		await poll();
+		runs.push(launched('2', '10:00'));
+		expect((await Promise.all([poll(), poll()])).flat()).toEqual(['2']);
+		expect(staticData.seen_processLaunched_runs_all).toEqual(['2', '1']);
+	});
+});
+
+// An active workflow keeps its state when the package is updated, so the ids that 1.4.2 stored must
+// count as seen, and an item from before them must not start the workflow.
+describe('TallyfyTrigger - polling goes on from the state that 1.4.2 stored', () => {
+	it('starts for the next new process and for none that 1.4.2 has seen', async () => {
+		const runs = [launched('1', '09:00'), launched('2', '10:00')];
+		const { poll } = polling('processLaunched', { runs }, {}, { seen_processLaunched_runs_all: ['2', '1'] });
+		expect(await poll()).toEqual([]);
+		runs.push(launched('3', '11:00'));
+		expect(await poll()).toEqual(['3']);
+	});
+
+	it('does the same for completed tasks, and for one blueprint', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:00')];
+		const byTask = polling('taskCompleted', { tasks }, {}, { seen_taskCompleted_tasks_completed: ['1'] });
+		expect(await byTask.poll()).toEqual(['2']);
+		const runs = [launched('1', '09:00'), launched('2', '10:00')];
+		const byBlueprint = polling('processLaunched', { runs }, { checklistId: 'B1' }, { seen_processLaunched_runs_B1: ['1'] });
+		expect(await byBlueprint.poll()).toEqual(['2']);
+	});
+
+	it('does not start for an older item that moves up when a newer one leaves the list', async () => {
+		const runs = [launched('1', '08:00'), launched('2', '09:00'), launched('3', '10:00')];
+		const { poll, staticData, server } = polling('processLaunched', { runs }, { limit: 2 }, { seen_processLaunched_runs_all: ['3', '2'] });
+		runs[2].archived = true;
+		expect(await poll()).toEqual([]);
+		expect(server.sent.filter(({ body }) => body?.record)).toEqual([]); // nothing to ask for whole
+		expect(staticData.seen_processLaunched_runs_all).toEqual(['1', '3', '2']); // it counts as seen from now on
+		runs.push(launched('4', '11:00'));
+		expect(await poll()).toEqual(['4']);
+	});
+
+	it('starts for a task that expired before every seen one that is still on the list', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:03'), completed('3', '10:01')];
+		const { poll, server } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['2', '1'] });
+		expect(await poll()).toEqual(['3']);
+		expect(await poll()).toEqual([]);
+		expect(server.sent).toHaveLength(4); // only the first poll looks for the date of the oldest
+	});
+
+	it('starts for every one after polls of 1.4.2 that found nothing', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:00')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: [] });
+		expect(await poll()).toEqual(['2', '1']);
+	});
+
+	it('starts once when the first two polls overlap', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:03'), completed('3', '10:05')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['2', '1'] });
+		expect((await Promise.all([poll(), poll()])).flat()).toEqual(['3']);
+	});
+
+	it('does not start for old ones of the same second, of which 1.4.2 had others on its list', async () => {
+		const tasks = ['1', '2', '3', '4'].map((id) => completed(id, '09:59'));
+		tasks.push(completed('5', '10:00'));
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 3 }, { seen_taskCompleted_tasks_completed: ['5', '4', '3'] });
+		expect(await poll()).toEqual([]);
+	});
+
+	it('does not start for an older task when a seen one is open again', async () => {
+		const tasks = [completed('1', '09:00'), completed('2', '10:00'), completed('3', null)];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['3', '2'] });
+		expect(await poll()).toEqual([]);
+	});
+
+	it('starts later for one that 1.4.2 skipped, as 1.4.2 does', async () => {
+		const tasks = [completed('1', '08:00'), completed('2', '09:00'), completed('3', '10:00'), completed('4', '11:00')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['4', '3', '1'] });
+		expect(await poll()).toEqual([]);
+		tasks[3].archived = true;
+		expect(await poll()).toEqual(['2']);
+	});
+
+	it('goes on when 1.4.2 has seen more than one query takes', async () => {
+		const seen = Array.from({ length: 101 }, (_, i) => `gone${i}`);
+		const tasks = [completed('1', '09:00'), completed('2', '10:00'), completed('3', '11:00')];
+		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['2', ...seen] });
+		expect(await poll()).toEqual(['3']);
+	});
+
+	it('starts for a new one when a seen one is completed again after it', async () => {
+		const tasks = [completed('1', '10:00'), completed('2', null)];
+		const { poll } = polling('taskCompleted', { tasks }, {}, { seen_taskCompleted_tasks_completed: ['1'] });
+		Object.assign(tasks[1], completed('2', '11:00'));
+		Object.assign(tasks[0], completed('1', '12:00'));
+		expect(await poll()).toEqual(['2']);
+	});
+
+	it('does not start for one that shares the second of the oldest that was seen', async () => {
+		// Several were launched in the same second, and only some of them fitted in the list.
+		const runs = [launched('1', '09:00'), launched('2', '09:00'), launched('3', '09:00'), launched('4', '10:00')];
+		const { poll } = polling('processLaunched', { runs }, { limit: 3 }, { seen_processLaunched_runs_all: ['4', '3', '2'] });
+		expect(await poll()).toEqual([]);
+	});
+
+	it('starts for one that shares the second of all that were seen', async () => {
+		const runs = [launched('1', '09:00')];
+		const { poll } = polling('processLaunched', { runs }, {}, { seen_processLaunched_runs_all: ['1'] });
+		runs.push(launched('2', '09:00'));
+		expect(await poll()).toEqual(['2']);
+	});
+});
+
+describe('TallyfyTrigger - polling for comments', () => {
+	it('reads the comments of the newest processes of a blueprint, and starts once for each new one', async () => {
+		const runs = [launched('1', '09:00'), launched('2', '10:00'), launched('3', '11:00', 'B2')];
+		const comments: Record<string, IDataObject[]> = { 1: [{ id: 'c1' }], 2: [] };
+		const server = new QueryServer({ '/runs': { rows: runs, record } });
+		const asked: string[] = [];
+		const { ctx } = createContextMock({
+			triggerStyle: true,
+			params: { mode: 'polling', event: 'commentAdded', commentWatchType: 'checklist', watchChecklistId: 'B1', limit: 50 },
+			httpImpl: async (credential, options) => {
+				const run = /runs\/(\d)\/tasks$/.exec(String(options.url))?.[1];
+				if (!run) return await server.handle(credential, options);
+				asked.push(run);
+				expect(options.qs).toEqual({ with: 'threads', per_page: 100 });
+				return { data: [{ id: `t${run}`, threads: { data: comments[run] } }] };
+			},
+		});
+		const trigger = new TallyfyTrigger();
+		expect(await trigger.poll.call(ctx)).toBeNull();
+		expect(asked).toEqual(['2', '1']);
+		comments[2].push({ id: 'c2', content: 'Hello' });
+		const result = (await trigger.poll.call(ctx)) as INodeExecutionData[][];
+		expect(result[0].map((item) => item.json)).toEqual([{ id: 'c2', content: 'Hello', run_id: '2', task_id: 't2' }]);
+		expect(await trigger.poll.call(ctx)).toBeNull();
+	});
+
+	/** The trigger on the comments of one process. */
+	const watching = (comments: Record<string, IDataObject[]>, staticData: IDataObject) => async (run: string) => {
+		const { ctx } = createContextMock({
+			triggerStyle: true,
+			params: { mode: 'polling', event: 'commentAdded', commentWatchType: 'run', watchRunId: run, limit: 50 },
+			httpImpl: async (_credential, options) => ({
+				data: [{ id: 't', threads: { data: comments[/runs\/(\w)\/tasks$/.exec(String(options.url))?.[1] ?? ''] } }],
+			}),
+			staticData,
+		});
+		const result = await new TallyfyTrigger().poll.call(ctx);
+		return result ? result[0].map((item) => item.json.id) : [];
+	};
+
+	it.each([
+		['had none', []],
+		['had some', [{ id: 'a1' }]],
+	])('does not start for the old comments of another process, when the first one %s', async (_title, first) => {
+		const comments: Record<string, IDataObject[]> = { A: first, B: [{ id: 'b1' }, { id: 'b2' }] };
+		const poll = watching(comments, {});
+		expect(await poll('A')).toEqual([]);
+		expect(await poll('B')).toEqual([]);
+		comments.B.push({ id: 'b3' });
+		expect(await poll('B')).toEqual(['b3']);
+	});
+
+	it('goes on from the comments that 1.4.2 has seen', async () => {
+		const comments = { A: [{ id: 'a1' }, { id: 'a2' }] };
+		const poll = watching(comments, { seen_commentAdded_comments_run: ['a1'] });
+		expect(await poll('A')).toEqual(['a2']);
+		expect(await poll('A')).toEqual([]);
 	});
 });
 
@@ -392,14 +728,14 @@ describe('TallyfyTrigger - node versions and the Mode default (#59)', () => {
 			mode: 'trigger',
 			params: { event: 'processLaunched', limit: 50 },
 			webhookUrl: 'https://n8n.example.com/webhook/abc',
-			httpResponses: [{ data: [{ id: '1' }] }],
+			httpResponses: [{ data: [{ id: '1' }], meta: { count: 1, hasMore: false } }],
 		});
 		const trigger = new TallyfyTrigger();
 		expect(await trigger.webhookMethods.default.create.call(ctx)).toBe(true);
 		expect(httpMock).not.toHaveBeenCalled();
 		expect(await trigger.poll.call(ctx)).toBeNull();
 		expect(httpMock).toHaveBeenCalledTimes(1);
-		expect(requestAt(httpMock, 0).url).toBe(`${BASE}/organizations/${ORG}/runs`);
+		expect(requestAt(httpMock, 0).url).toBe(`${BASE}/organizations/${ORG}/runs/query`);
 	});
 
 	it('with no mode at all, a version 2 trigger subscribes and never polls', async () => {
@@ -633,38 +969,32 @@ describe('TallyfyTrigger - Poll Times stays, and a notice says it does nothing i
 	});
 });
 
-// #61. api-v2 ignores a filter or sort it does not know and answers 200, so a wrong name fails
-// silently. These pin the names api-v2 production reads: the task status scope `complete` (there
-// is no `completed`), the sort scopes `completed_newest` and `newest`, and /me/tasks for the
-// connected user's own tasks (the organization's task list has no `assignee` filter).
-describe('TallyfyTrigger - Polling asks for what the API honours (#61)', () => {
-	async function firstRequest(event: string) {
+// #61. The connected user's own list ignores a filter or sort that it does not know and answers 200,
+// so a wrong name fails silently. This pins the names that it reads: the status `active` and the
+// sort `newest`. The organization's task list has no filter for the user who asks.
+describe('TallyfyTrigger - Task Assigned To Me asks for what the API honours (#61)', () => {
+	it('reads the connected user\'s own active tasks, newest first', async () => {
 		const { ctx, httpMock } = createContextMock({
 			triggerStyle: true,
 			mode: 'trigger',
-			params: { mode: 'polling', event, limit: 25 },
+			params: { mode: 'polling', event: 'taskAssigned', limit: 25 },
 			httpResponses: [{ data: [] }],
 		});
 		await new TallyfyTrigger().poll.call(ctx);
 		expect(httpMock).toHaveBeenCalledTimes(1);
-		return requestAt(httpMock, 0);
-	}
-
-	it('Task Completed asks for status complete, newest completions first', async () => {
-		const opts = await firstRequest('taskCompleted');
-		expect(opts.url).toBe(`${BASE}/organizations/${ORG}/tasks`);
-		expect(opts.qs).toEqual({ status: 'complete', sort: 'completed_newest', per_page: 25 });
+		expect(requestAt(httpMock, 0).url).toBe(`${BASE}/organizations/${ORG}/me/tasks`);
+		expect(requestAt(httpMock, 0).qs).toEqual({ status: 'active', sort: 'newest', per_page: 25 });
 	});
 
-	it('Task Assigned To Me reads the connected user\'s own active tasks, newest first', async () => {
-		const opts = await firstRequest('taskAssigned');
-		expect(opts.url).toBe(`${BASE}/organizations/${ORG}/me/tasks`);
-		expect(opts.qs).toEqual({ status: 'active', sort: 'newest', per_page: 25 });
-	});
-
-	it('New Process Launched still asks for the newest processes first', async () => {
-		const opts = await firstRequest('processLaunched');
-		expect(opts.url).toBe(`${BASE}/organizations/${ORG}/runs`);
-		expect(opts.qs).toEqual({ sort: '-created_at', per_page: 25 });
+	it('asks again when there were too many requests', async () => {
+		const { ctx } = createContextMock({
+			triggerStyle: true,
+			mode: 'manual',
+			params: { mode: 'polling', event: 'taskAssigned', limit: 25 },
+			httpResponses: [{ __throw: new HttpFailure('429', 'too many requests') }, { data: [{ id: 'T1' }] }],
+		});
+		const result = (await new TallyfyTrigger().poll.call(ctx)) as INodeExecutionData[][];
+		expect(result[0].map((item) => item.json.id)).toEqual(['T1']);
+		expect(sleep).toHaveBeenCalledWith(20_000);
 	});
 });

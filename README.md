@@ -105,7 +105,7 @@ An entry that matches no kickoff field fails the execution instead of being sile
 
 The **Tallyfy Trigger** node starts a workflow when something happens in Tallyfy. It has two modes. From package version 1.4.0, a newly added trigger starts in **Instant (Webhook)** mode. A trigger saved before then keeps the mode it had, because n8n keeps it on node version 1, where **Polling** is the default.
 
-- **Polling** (works for any member): the node checks Tallyfy periodically for **New Process Launched** (optionally filtered to one template), **Task Completed**, **Task Assigned To Me**, and **Comment Or Issue Added** (scoped to a single process or to all processes of a template). No public URL or admin rights are needed, and it de-duplicates so activation does not replay the backlog.
+- **Polling** (works for any member): the node checks Tallyfy periodically for **New Process Launched** (optionally filtered to one template), **Task Completed**, **Task Assigned To Me**, and **Comment Or Issue Added** (scoped to a single process or to all processes of a template). No public URL or admin rights are needed, and it de-duplicates so activation does not replay the backlog. Each poll looks at the newest items, as many as the **Limit** says and 100 at most. When more new ones come between two polls, the older ones among them don't start the workflow, unless they move up in the list later. A task that expires by itself is completed at its deadline, and Tallyfy saves that some minutes later. So it counts as older than the tasks that were completed after the deadline.
 - **Instant (Webhook)**: Tallyfy pushes events to n8n in real time. On activation the node registers an organization-scope webhook watcher via the Tallyfy watcher API, and removes it on deactivation. You can select any of **Process Launched**, **Process Completed**, **Task Completed**, **Task Assigned**, **Comment Added**, **Issue Raised**, and **Issue Resolved**. This mode needs a Tallyfy organization admin's credential and an n8n URL that Tallyfy can reach. Without either, switch Mode to Polling.
 
 **The template id in an Instant event is not the one the API takes.** In a webhook payload, `template.id` is the id of the template's version, and a Tallyfy API call made with it, such as Blueprint: Get, answers 404. Use the template id the API returns instead: for example, read the process with Process: Get using the payload's `process.id`, and take its `checklist_id`. This holds until Tallyfy changes the payload, which tallyfy/api-v2#11317 tracks.
@@ -172,9 +172,27 @@ Start a workflow when work happens in Tallyfy:
 
 ### Filtering and Pagination
 
-When using "Get Many" operations, you can:
-- Filter by status, tags, or search terms
-- Control pagination with the "Return All" option or set specific limits
+**Get Many** gives the first items up to the **Limit**, 100 at most, as one item with `data` and `meta`. With **Return All** it gives the whole list, and each entry is an item of its own. Scheduled jobs are an item each in both cases.
+
+**Status** works on blueprints, processes and tasks:
+
+| Status | Blueprints | Processes | Tasks |
+|---|---|---|---|
+| Active | all that are not archived | running | to do |
+| Archived | archived | archived | archived, and none in the list of one person |
+| Completed | marked as completed | complete | complete |
+| Draft | not marked as completed | no | no |
+| Issue | none | blocked by an issue | with an open issue |
+
+Where the table says no, the node stops with an error that names the statuses you can use. Where it says none, the list is empty. On tags these options have no effect.
+
+**Tags** takes names or IDs, separated by commas. A process needs all of the tags. A blueprint needs one of them, and its name has to be complete. A task is found by one tag that has every name in it, so a part of a name is enough. The tasks of one guest or one member can't be filtered by tags.
+
+**Sort By** works on blueprints, processes, tasks, guests, groups, tags and users. Tallyfy can't sort tasks, guests, tags and users by the date of their last change, so **Updated Date** leaves them in their usual order. For processes it goes by the last activity, such as a finished task or a comment, which can be later than the `last_updated` of the process. With each of these options, the tasks of one member come in their usual order.
+
+**Status** and **Sort By** also take the words of Tallyfy's API from an expression, such as `complete`, `overdue` or `complete,has_problem` for the status of tasks, `special` or `activeProcesses` for the status of tags, and `newest` or `-deadline` for the order of tasks. For blueprints and tasks, `archived` can't go together with another status. An order that a list doesn't know leaves it in its usual order.
+
+**Search** finds a task by its name or by the name of its process. For the second, the node first reads the processes that have the text in their name. That takes one more request for each 100 of them, so a longer text is faster.
 
 ### Error Handling
 
@@ -227,7 +245,7 @@ Releases are published by GitHub Actions using npm trusted publishing (OIDC), wi
 
 ## API Rate Limits
 
-Tallyfy applies rate limits to its API. The node passes rate-limit responses through, so add delays between large bulk operations if you hit them.
+Tallyfy takes [600 requests a minute](https://tallyfy.com/products/pro/integrations/open-api/api-clients/postman/troubleshooting/#rate-limiting) from each user. **Return All** takes one request for each 100 items. When Tallyfy answers that there were too many requests, or fails to answer, **Get Many**, **Get Guest Tasks**, **Get Tasks** and **List Steps** wait 20 seconds and ask again, up to three times. So do the ID Finder, except for form fields, and the trigger in Polling mode. The other operations give you that answer as an error, and so do the lists of folders, scheduled jobs and one member's tasks. Add delays between large bulk operations if you hit it.
 
 ## Support
 
