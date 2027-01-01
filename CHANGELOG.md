@@ -49,6 +49,10 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 
 ## [Unreleased]
 ### Fixed
+- **Task > Update Properties keeps the people on a one-off task.** When all three Assign fields were
+  empty, the node removed everyone from the task, so a workflow that only changed the title took its
+  people away too. Now they stay. The people you do name still replace everyone on the task, and the
+  help text of the three fields says so.
 - **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
   processes, went out under a name that the API doesn't know. The API ignored them, so the list
   came back whole or empty. Now Completed gives completed processes and tasks, Archived gives

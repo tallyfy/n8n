@@ -790,6 +790,18 @@ describe('Tallyfy node - request building', () => {
 				owners: { users: ['u1', 'u2'], guests: [], groups: [] },
 			});
 		});
+
+		// The API takes an `owners` of three empty lists as "no people" and removes everyone from
+		// the task. It keeps what is left out.
+		it('leaves owners out when no assignee is filled in, so the task keeps its people', async () => {
+			const { httpMock } = await run({
+				resource: 'task',
+				operation: 'updateProperties',
+				taskId: 'T1',
+				updateFields: { title: 'Renamed', deadline: '2026-02-01', assignUsers: '' },
+			});
+			expect(requestAt(httpMock, 0).body).toEqual({ title: 'Renamed', deadline: '2026-02-01' });
+		});
 	});
 
 	describe('User: Invite', () => {
