@@ -452,6 +452,20 @@ describe('TallyfyTrigger - polling for comments', () => {
 		expect(await poll('A')).toEqual([]);
 	});
 
+	it('starts for none of them when some of more than 5,000 leave the list and come back', async () => {
+		const all = Array.from({ length: 5_500 }, (_, i) => ({ id: `a${i}` }));
+		const comments = { A: [...all] };
+		const poll = watching(comments, {});
+		expect(await poll('A')).toEqual([]);
+		for (const gone of [1, 500]) {
+			comments.A = all.slice(gone); // somebody deleted a comment, or archived a process of the blueprint
+			expect(await poll('A')).toEqual([]);
+		}
+		comments.A = [...all, { id: 'new' }];
+		expect(await poll('A')).toEqual(['new']);
+		expect(await poll('A')).toEqual([]);
+	});
+
 	it('goes on from the comments that 1.4.2 has seen', async () => {
 		const comments = { A: [{ id: 'a1' }, { id: 'a2' }] };
 		const poll = watching(comments, { seen_commentAdded_comments_run: ['a1'] });
@@ -1023,6 +1037,8 @@ describe('TallyfyTrigger - Poll Times stays, and a notice says it does nothing i
 describe('TallyfyTrigger - Task Assigned To Me', () => {
 	const SEEN = 'seen_taskAssigned_tasks_assigned';
 	const five = () => ['1', '2', '3', '4', '5'].map((id) => assigned(id, `0${id}:00`));
+	const fiveThousand = () => Array.from({ length: 5_000 }, (_, i) =>
+		assigned(`t${i}`, `${String(Math.floor(i / 60)).padStart(3, '0')}:${String(i % 60).padStart(2, '0')}`));
 
 	it('starts for the tasks that the connected user has to do, and for nobody else\'s (#61)', async () => {
 		const tasks = [assigned('1', '09:00')];
@@ -1073,8 +1089,7 @@ describe('TallyfyTrigger - Task Assigned To Me', () => {
 	});
 
 	it.each(['a new workflow', 'the state of 1.4.2'])('starts for none of 5,000 open tasks, from %s', async (from) => {
-		const tasks = Array.from({ length: 5_000 }, (_, i) =>
-			assigned(`t${i}`, `${String(Math.floor(i / 60)).padStart(3, '0')}:${String(i % 60).padStart(2, '0')}`));
+		const tasks = fiveThousand();
 		const newest = ['t4999', 't4998'];
 		const { poll, staticData } = polling('taskAssigned', { tasks }, { limit: 2 }, from === 'a new workflow' ? {} : { [SEEN]: newest });
 		expect(await poll()).toEqual([]);
@@ -1125,7 +1140,7 @@ describe('TallyfyTrigger - Task Assigned To Me', () => {
 			complete(tasks[3], tasks[2]);
 			tasks.push(assigned('6', '11:00'));
 			expect(await poll()).toEqual(['6']);
-			expect(staticData[SEEN]).toEqual(['6', '2', '5', '4', '3', '1']);
+			expect(staticData[SEEN]).toEqual(['6', '2', '4', '3', '5', '1']);
 		});
 
 		it('starts for no old one when the seen ones left the list before the first poll', async () => {
@@ -1180,6 +1195,15 @@ describe('TallyfyTrigger - Task Assigned To Me', () => {
 			const { poll, staticData } = from(['5', '4'], tasks);
 			expect((await Promise.all([poll(), poll()])).flat()).toEqual(['6']);
 			expect((staticData[SEEN] as string[]).sort()).toEqual(['1', '2', '3', '4', '5', '6']);
+		});
+
+		it('keeps one that it has seen and that is not among the newest now, in a state that is full', async () => {
+			const tasks = fiveThousand();
+			const gone = Array.from({ length: 10 }, (_, i) => `gone${i}`);
+			const { poll } = from([...gone, 't4999', 't4998', 't4997', 't4996'], tasks);
+			expect(await poll()).toEqual([]);
+			complete(tasks[4_999], tasks[4_998]);
+			expect(await poll()).toEqual([]); // 4997 moves up
 		});
 
 		it('keeps the old ones in a state that is full', async () => {
