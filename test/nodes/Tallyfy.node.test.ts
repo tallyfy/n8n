@@ -1268,7 +1268,7 @@ describe('Tallyfy node - request building', () => {
 // tallyfy/n8n#55. Every Tallyfy list reads per_page and ignores limit, and reports
 // meta.pagination.current_page and total_pages with no has_more_pages. Measured on staging on
 // 2026-10-23 across eleven list endpoints; production's recurring-jobs answered the same keys.
-// These are the lists that are read by page number: tasks of one member, folders, scheduled jobs.
+// These are the lists that are read by page number: folders and scheduled jobs.
 // The others are in Lists.node.test.ts.
 describe('Tallyfy node - list paging (#55)', () => {
 	/** A page as the API sends it: Fractal's pagination keys, and no has_more_pages. */
@@ -1277,15 +1277,18 @@ describe('Tallyfy node - list paging (#55)', () => {
 		meta: { pagination: { total: 0, count: ids.length, per_page: 100, current_page: current, total_pages: total, links: {} } },
 	});
 
+	/** What a list of folders always asks for. */
+	const folders = { folder_type: 'process', with: 'children', sort: 'position' };
+
 	it('Return All walks every page by total_pages, 100 at a time', async () => {
 		const { result, httpMock } = await run(
-			{ resource: 'task', operation: 'getMyTasks', returnAll: true, filters: { q: 'sales' } },
+			{ resource: 'folder', operation: 'getAll', folderType: 'process', returnAll: true },
 			[page(['a'], 1, 3), page(['b'], 2, 3), page(['c'], 3, 3)],
 		);
 		expect(result[0].map((i) => i.json)).toEqual([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
 		expect(httpMock).toHaveBeenCalledTimes(3);
-		expect(requestAt(httpMock, 0).qs).toEqual({ per_page: 100, q: 'sales', page: 1 });
-		expect(requestAt(httpMock, 2).qs).toEqual({ per_page: 100, q: 'sales', page: 3 });
+		expect(requestAt(httpMock, 0).qs).toEqual({ ...folders, per_page: 100, page: 1 });
+		expect(requestAt(httpMock, 2).qs).toEqual({ ...folders, per_page: 100, page: 3 });
 	});
 
 	it('Return All stops at the last page and on an empty page', async () => {
@@ -1302,27 +1305,13 @@ describe('Tallyfy node - list paging (#55)', () => {
 		expect(empty.result[0]).toEqual([]);
 	});
 
-	it.each([
-		['getMyTasks', {}, '/me/tasks'],
-		['getUserTasks', { userId: 'U1' }, '/users/U1/tasks'],
-	])('%s pages through every page when Return All is on', async (operation, extra, path) => {
-		const { result, httpMock } = await run(
-			{ resource: 'task', operation, returnAll: true, filters: {}, ...extra },
-			[page(['a'], 1, 2), page(['b'], 2, 2)],
-		);
-		expect(httpMock).toHaveBeenCalledTimes(2);
-		expect(requestAt(httpMock, 0).url).toBe(`${BASE}/organizations/${ORG}${path}`);
-		expect(requestAt(httpMock, 1).qs).toMatchObject({ per_page: 100, page: 2 });
-		expect(result[0].map((i) => i.json)).toEqual([{ id: 'a' }, { id: 'b' }]);
-	});
-
-	it('sends the Limit as per_page on the task lists too, and keeps the response as it was', async () => {
+	it('sends the Limit as per_page too, and keeps the response as it was', async () => {
 		const response = page(['a', 'b'], 1, 5);
 		const { result, httpMock } = await run(
-			{ resource: 'task', operation: 'getMyTasks', returnAll: false, limit: 2, filters: {} },
+			{ resource: 'folder', operation: 'getAll', folderType: 'process', returnAll: false, limit: 2 },
 			[response],
 		);
-		expect(requestAt(httpMock, 0).qs).toEqual({ limit: 2, per_page: 2 });
+		expect(requestAt(httpMock, 0).qs).toEqual({ ...folders, limit: 2, per_page: 2 });
 		// Without Return All the node still outputs the response itself, one item.
 		expect(result[0].map((i) => i.json)).toEqual([response]);
 	});

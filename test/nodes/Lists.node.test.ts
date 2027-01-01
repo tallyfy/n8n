@@ -2,7 +2,7 @@ import type { IDataObject, INodeExecutionData, INodeParameters } from 'n8n-workf
 import { NodeHelpers, sleep } from 'n8n-workflow';
 import { Tallyfy } from '../../nodes/Tallyfy/Tallyfy.node';
 import { createContextMock } from '../helpers/mocks';
-import { HttpFailure, QueryServer } from '../helpers/queryServer';
+import { HttpFailure, ME, QueryServer } from '../helpers/queryServer';
 import type { Table } from '../helpers/queryServer';
 
 /**
@@ -31,7 +31,7 @@ function process(id: string, fields: IDataObject = {}): IDataObject {
 function task(id: string, fields: IDataObject = {}): IDataObject {
 	return {
 		id, title: `Task ${id}`, status: 'not-started', state: 'active', has_problem: false, archived: false,
-		process: null, position: 1, completed_at: null, created_at: '2026-01-01T00:00:00Z', tags: [], ...fields,
+		process: null, position: 1, completed_at: null, created_at: '2026-01-01T00:00:00Z', tags: [], involves: [ME], ...fields,
 	};
 }
 
@@ -45,9 +45,11 @@ function blueprint(id: string, fields: IDataObject = {}): IDataObject {
 /** A small organization, with one row for each status of each list. */
 function sample(): Record<string, Table> {
 	const tasks = [
-		task('t1', { process: { id: 'p1', label: 'Hire Ana' }, tags: [{ id: TAG.sales, label: 'Sales' }] }),
+		task('t1', {
+			process: { id: 'p1', label: 'Hire Ana' }, tags: [{ id: TAG.sales, label: 'Sales' }], involves: [ME, 'user:101'],
+		}),
 		task('t2', { status: 'completed', state: 'completed', completed_at: '2026-01-05T00:00:00Z' }),
-		task('t3', { has_problem: true }),
+		task('t3', { has_problem: true, involves: ['user:101'] }),
 		task('t4', { status: 'auto-skipped', state: 'hidden', process: { id: 'p1', label: 'Hire Ana' } }),
 		task('t5', { archived: true, process: { id: 'p4', label: 'Old one' } }),
 	];
@@ -105,7 +107,7 @@ function sample(): Record<string, Table> {
 		'/users': {
 			rows: [
 				{ id: '101', name: 'Ito Ana', email: 'ana@example.com', created_at: '2026-01-01' },
-				{ id: '102', name: 'Bo Ek', email: 'bo@example.com', created_at: '2026-01-02' },
+				{ id: '102', name: 'Bo Ek 103', email: 'bo@example.com', created_at: '2026-01-02' },
 			],
 			// The id is a number in the record and a text in the row, and the record has no `name`.
 			record: ({ id, email }) => ({ id: Number(id), email, only_in_the_record: `all of ${id}` }),
@@ -188,11 +190,13 @@ describe('An item is the whole record', () => {
 		expect(items.some((item) => 'record' in item)).toBe(false);
 	});
 
-	it('a limited list and the tasks of a guest have it too', async () => {
+	it('a limited list and the tasks of one person have it too', async () => {
 		const tag = (await run(limited('tag', 1))).items[0].data as IDataObject[];
 		expect(tag).toEqual([{ id: TAG.hr, name: 'HR', only_in_the_record: `all of ${TAG.hr}` }]);
 		const { items } = await run(all('task', {}, 'getGuestTasks', { guestId: 'G1' }));
 		expect(items.map((item) => item.only_in_the_record)).toEqual(['all of g1', 'all of g2', 'all of g3']);
+		const mine = (await run(all('task', {}, 'getMyTasks'))).items;
+		expect(mine.map((item) => item.only_in_the_record)).toEqual(['all of t1', 'all of t2', 'all of t4']);
 	});
 
 	it('leaves out an item that was deleted while its page was read', async () => {
@@ -296,6 +300,17 @@ describe('A limited list stays one item with data and meta', () => {
 		expect(items[0].meta).toMatchObject({ pagination: { total: 4 }, visible_tasks_total: 3 });
 	});
 
+	it('counts the visible tasks without the Search, except for the tasks of one member', async () => {
+		const visible = async (operation: string, whose: IDataObject, filters: IDataObject) => {
+			const params = { ...all('task', filters, operation, whose), returnAll: false, limit: 1 };
+			return (await run(params, new QueryServer(words()))).items[0].meta;
+		};
+		for (const [operation, whose, all, found] of [['getAll', {}, 5, 5], [...OF_A_GUEST, 4, 4], [...MINE, 4, 1]] as Array<[string, IDataObject, number, number]>) {
+			expect(await visible(operation, whose, {})).toMatchObject({ visible_tasks_total: all });
+			expect(await visible(operation, whose, { q: 'quiet' })).toMatchObject({ pagination: { total: 1 }, visible_tasks_total: found });
+		}
+	});
+
 	it.each([
 		['no number', { count: null, countIsEstimate: null, countIsAtLeast: null }],
 		['a guess', { count: 206, countIsEstimate: true, countIsAtLeast: false }],
@@ -349,38 +364,16 @@ describe('The Status filter (#63)', () => {
 	});
 
 	it.each([
-		['getMyTasks', 'active', 'active'],
-		['getMyTasks', 'completed', 'complete'],
-		['getMyTasks', 'issue', 'has_problem'],
-		['getMyTasks', 'archived', 'archived'], // Tallyfy finds none, as before
-		['getMyTasks', 'complete', 'complete'],
-		['getMyTasks', 'due-soon', 'due_soon'],
-		['getMyTasks', 'overdue, completed', 'overdue,complete'],
-		['getUserTasks', 'active', 'active'],
-		['getUserTasks', 'completed', 'complete'],
-		['getUserTasks', 'issue', 'has_problem'],
-		['getUserTasks', 'archived', 'archived'],
-		['getUserTasks', 'all', 'all'],
-	])('%s sends %s as %s', async (operation, status, sent) => {
-		const { ctx, httpMock } = createContextMock({
-			params: { resource: 'task', operation, userId: 'U1', returnAll: false, limit: 5, filters: { status } },
-			httpResponses: [{ data: [] }],
-		});
-		await new Tallyfy().execute.call(ctx);
-		expect(httpMock.captured[0].options.qs).toMatchObject({ status: sent });
-	});
-
-	it.each([
 		['process', 'getAll', 'draft', 'Processes have no status "draft". Choose one of: active, archived, completed, issue.'],
 		['task', 'getAll', 'draft', 'Tasks have no status "draft"'],
 		['process', 'getAll', 'no-such-status', 'Processes have no status "no-such-status"'],
-		['task', 'getMyTasks', 'draft', 'A member\'s tasks have no status "draft"'],
+		['task', 'getMyTasks', 'draft', 'A member\'s tasks have no status "draft". Choose one of: active, completed, issue.'],
 		['task', 'getMyTasks', 'overdue,draft', 'A member\'s tasks have no status "draft"'],
 		['task', 'getUserTasks', 'draft', 'A member\'s tasks have no status "draft"'],
 		['task', 'getGuestTasks', 'draft', 'A guest\'s tasks have no status "draft"'],
 	])('%s %s says so when it has no status "%s", and asks for nothing', async (resource, operation, status, message) => {
 		const server = new QueryServer(sample());
-		const params = { ...all(resource, { status }, operation), guestId: 'G1', userId: 'U1' };
+		const params = { ...all(resource, { status }, operation), guestId: 'G1', userId: '101' };
 		await expect(run(params, server)).rejects.toThrow(message);
 		expect(server.sent).toEqual([]);
 	});
@@ -417,6 +410,79 @@ describe('The Status filter (#63)', () => {
 	it.each(['guest', 'tag', 'group', 'user'])('%s ignores a Status and a Tags value that was saved', async (resource) => {
 		const { items } = await run(all(resource, { status: 'completed', tag: 'HR' }));
 		expect(items.length).toBeGreaterThan(0);
+	});
+});
+
+describe('The tasks of one member', () => {
+	const mine = (filters: IDataObject) => all('task', filters, 'getMyTasks');
+	const ofMember = (userId: string | number, filters: IDataObject = {}) => all('task', filters, 'getUserTasks', { userId });
+
+	it.each([
+		['mine, completed ones too', mine({}), ['t1', 't2', 't4']],
+		['mine to do', mine({ status: 'active' }), ['t1']],
+		['mine that are completed', mine({ status: 'completed' }), ['t2']],
+		['mine with an issue', mine({ status: 'issue' }), []],
+		['mine by a part of the name', mine({ q: 'sk t2' }), ['t2']],
+		['mine by the name of the process', mine({ q: 'hire' }), ['t1', 't4']],
+		['mine by the name', mine({ sort: '-name' }), ['t4', 't2', 't1']],
+		["another member's", ofMember('101'), ['t1', 't3']],
+		["another member's, by a number", ofMember(101), ['t1', 't3']],
+		["another member's, with a zero in front of the ID", ofMember('0101'), ['t1', 't3']],
+		["another member's, with a slash behind the ID", ofMember('101/'), ['t1', 't3']],
+		["another member's, with zeros, slashes and spaces around the ID", ofMember(' 00101// '), ['t1', 't3']],
+		["another member's with an issue", ofMember('101', { status: 'issue' }), ['t3']],
+	])('gives %s', async (_name, params, expected) => {
+		expect(ids((await run(params)).items)).toEqual(expected);
+	});
+
+	it('takes one request, and reads page after page by the cursor', async () => {
+		const server = new QueryServer(sample());
+		server.tables['/tasks'].rows = Array.from({ length: 150 }, (_, i) => task(`t${1000 + i}`, { involves: i % 50 ? [ME] : ['user:101'] }));
+		expect((await run(mine({}), server)).items).toHaveLength(147);
+		expect(server.sent.map(({ path }) => path)).toEqual(['/tasks/query', '/tasks/query']);
+	});
+
+	it('looks the member up only when there are no tasks', async () => {
+		for (const [returnAll, requests] of [[true, 1], [false, 2]] as const) { // a Limit counts the visible ones too
+			const { server } = await run({ ...ofMember('101'), returnAll, limit: 5 });
+			expect(server.sent.map(({ path }) => path)).toEqual(Array(requests).fill('/tasks/query'));
+		}
+	});
+
+	it.each([
+		[{}, 6, 4],
+		[{ status: 'overdue,complete' }, 2, 1],
+		[{ status: 'complete' }, 1, 0],
+	])('with a Limit it counts all of them, and the ones to do that are shown: %j', async (filters, total, visible) => {
+		for (const [operation, whose] of [MINE, OF_A_MEMBER]) {
+			const params = { ...all('task', filters, operation, whose), returnAll: false, limit: 1 };
+			const { items } = await run(params, new QueryServer(words()));
+			expect(items).toMatchObject([{ data: [{}], meta: { pagination: { total, count: 1 }, visible_tasks_total: visible } }]);
+		}
+	});
+
+	it('counts the shown ones with the API\'s own search too, when too many processes have the text', async () => {
+		const server = manyProcesses(4_200);
+		const shown = { state: ['active', 'active_visible'] };
+		server.tables['/tasks'] = { rows: [task('t1', { ...shown, title: 'A process' }), task('t2', shown)], record: whole };
+		const { items } = await run({ ...mine({ q: 'process' }), returnAll: false, limit: 5 }, server);
+		expect(items[0].meta).toMatchObject({ pagination: { total: 1 }, visible_tasks_total: 1 });
+	});
+
+	it('is empty for a member without tasks, and an error for somebody who is no member', async () => {
+		for (const returnAll of [true, false]) {
+			const { items } = await run({ ...ofMember(102), returnAll, limit: 5 });
+			expect(returnAll ? items : items[0].data).toEqual([]);
+			for (const filters of [{}, { status: 'archived' }]) {
+				await expect(run({ ...ofMember('103', filters), returnAll, limit: 5 })).rejects.toThrow('No member has the ID 103.');
+			}
+		}
+	});
+
+	it.each(['', 0, 'abc', 'me', 'user:101', '101/tasks', '10/1', '-101', '1.5', '12345678901', null])('says what User ID takes for %p, and asks for nothing', async (userId) => {
+		const server = new QueryServer(sample());
+		await expect(run(ofMember(userId as string), server)).rejects.toThrow(`User ID takes the number of a member, such as 12345, and not "${userId ?? ''}".`);
+		expect(server.sent).toEqual([]);
 	});
 });
 
@@ -516,6 +582,12 @@ describe('Search', () => {
 	});
 });
 
+/** The operations that list tasks. In `words`, all of them have the same ones. */
+const TASK_LISTS: Array<[string, IDataObject]> = [
+	['getAll', {}], ['getGuestTasks', { guestId: 'G1' }], ['getMyTasks', {}], ['getUserTasks', { userId: 1 }],
+];
+const [, OF_A_GUEST, MINE, OF_A_MEMBER] = TASK_LISTS;
+
 /** Lists in which each word of the API finds something of its own. */
 function words(): Record<string, Table> {
 	const visible = ['active', 'active_visible'];
@@ -530,7 +602,7 @@ function words(): Record<string, Table> {
 		task('quiet', { ...late, status: 'in-progress', state: visible, position: 1, title: 'A quiet one' }),
 		task('trouble', { state: visible, has_problem: true, problems_count: 2, improvements_count: 1, position: 4 }),
 		task('put-away', { archived: true, position: 6 }),
-	].map((row) => ({ problems_count: 0, improvements_count: 0, deadline: null, started_at: null, top_secret: false, ...row }));
+	].map((row) => ({ problems_count: 0, improvements_count: 0, deadline: null, started_at: null, top_secret: false, ...row, involves: [ME, 'user:1'] }));
 	// A guest's tasks have no column for these, and never an archived task.
 	const ofGuest = rows.slice(0, -1).map((row) =>
 		Object.fromEntries(Object.entries(row).filter(([column]) => !['archived', 'top_secret'].includes(column))));
@@ -589,8 +661,8 @@ describe('A word of the API in Status', () => {
 		['overdue, complete', ['done', 'late']], // one of them
 		['all,complete', everyTask],
 	])('task: %s', async (status, expected) => {
-		for (const params of [all('task', { status }), all('task', { status }, 'getGuestTasks', { guestId: 'G1' })]) {
-			const { items } = await run(params, new QueryServer(words()));
+		for (const [operation, whose] of TASK_LISTS) {
+			const { items } = await run(all('task', { status }, operation, whose), new QueryServer(words()));
 			expect(ids(items).sort()).toEqual([...expected].sort());
 		}
 	});
@@ -627,11 +699,13 @@ describe('A word of the API in Status', () => {
 		expect(ids((await run(all(resource, { status }), new QueryServer(words()))).items)).toEqual(expected);
 	});
 
-	it('gives an empty list for the archived tasks of a guest, as before, with their meta', async () => {
-		const params = { ...all('task', { status: 'archived' }, 'getGuestTasks', { guestId: 'G1' }) };
+	it.each([
+		[...OF_A_GUEST, 4], [...MINE, 0], [...OF_A_MEMBER, 0],
+	] as Array<[string, IDataObject, number]>)('gives an empty list for the archived tasks of one person, as before, with their meta: %s', async (operation, whose, visible) => {
+		const params = all('task', { status: 'archived' }, operation, whose);
 		expect((await run(params, new QueryServer(words()))).items).toEqual([]);
 		const { items } = await run({ ...params, returnAll: false, limit: 5 }, new QueryServer(words()));
-		expect(items).toMatchObject([{ data: [], meta: { pagination: { total: 0, per_page: 5 }, visible_tasks_total: 4 } }]);
+		expect(items).toMatchObject([{ data: [], meta: { pagination: { total: 0, per_page: 5 }, visible_tasks_total: visible } }]);
 	});
 
 	it.each([
@@ -652,8 +726,10 @@ describe('A word of the API in Status', () => {
 			process('stopped', { status: 'active', archived: true }),
 		], record: whole } });
 		expect(ids((await run(all('process', { status: 'archived,complete' }), server)).items)).toEqual(['put-away']);
-		const ofGuest = all('task', { status: 'archived,complete' }, 'getGuestTasks', { guestId: 'G1' });
-		expect(ids((await run(ofGuest, new QueryServer(words()))).items)).toEqual(['done']);
+		for (const [operation, whose] of [OF_A_GUEST, MINE, OF_A_MEMBER]) {
+			const ofOne = all('task', { status: 'archived,complete' }, operation, whose);
+			expect(ids((await run(ofOne, new QueryServer(words()))).items)).toEqual(['done']);
+		}
 	});
 
 	it('names the options, not the words, when it has no such status', async () => {
@@ -711,8 +787,8 @@ describe('A word of the API in Sort By', () => {
 		expect(ids((await run(all(resource, { sort }), new QueryServer(words()))).items)).toEqual(expected);
 	});
 
-	it('gives the tasks of a guest the same orders', async () => {
-		const params = all('task', { sort: 'newest' }, 'getGuestTasks', { guestId: 'G1' });
+	it.each(TASK_LISTS)('gives the tasks of one person the same orders: %s', async (operation, whose) => {
+		const params = all('task', { sort: 'newest' }, operation, whose);
 		expect(ids((await run(params, new QueryServer(words()))).items)).toEqual(['soon', 'done', 'quiet', 'late', 'trouble', 'hidden']);
 	});
 

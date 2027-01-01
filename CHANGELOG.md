@@ -58,25 +58,35 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 - **Return All gives each item once.** The node went by page number, so an item could come twice or
   be left out when the list changed in the meantime. It now goes from page to page by a cursor. One
   thing can still be missed: an item that somebody edits in the meantime, in a list that is in the
-  order of the last change, as blueprints are. Get My Tasks, Get User Tasks, folders and scheduled
-  jobs still go by page number.
+  order of the last change, as blueprints are. Folders and scheduled jobs still go by page number.
+  (#63, #75)
 - **Sort By works on blueprints, tasks, guests, groups, tags and users too.** Only processes were
   sorted before. Tallyfy can't sort tasks, guests, tags and users by the date of their last change,
   so Updated Date leaves them in their usual order. On processes it had no effect either. There it now
   goes by the last activity, such as a finished task or a comment, because finishing a task doesn't
-  change the `last_updated` of a process. The tasks of one member still come in their usual order.
+  change the `last_updated` of a process.
 - **Tags takes names and IDs.** Before, processes took IDs only, and blueprints and tasks took names
   only.
 - **Search works on groups and on the tasks of a guest.**
 - **Process > Get Tasks gives every task.** It gave the first 10.
 - **A Tallyfy Trigger in Polling mode starts for the first item after a poll that found nothing.** It
-  took that item for a part of the backlog. This holds for a new process, a completed task and a
-  comment.
+  took that item for a part of the backlog. This holds for a new process, a completed task, a task
+  assigned to you and a comment.
 - **New Process Launched and Task Completed no longer start for an old item that moves up in the
   list.** When a process was archived or a task was reopened, an older one took the last place in the
   list and started the workflow. A higher Limit did the same. This holds for items from before the
   trigger's first poll. One that was skipped later, because more new ones came between two polls than
   the Limit takes, can still start the workflow when it moves up.
+- **Task Assigned To Me no longer starts for an old task that moves up in the list.** When you had more
+  tasks to do than the Limit, completing one brought an older one into the list, and that one started
+  the workflow. Now the trigger learns your open tasks at its first poll, the newest 5,000 of them. They
+  do not start the workflow later, not even when you complete one and somebody reopens it. Until now that
+  was so only for the tasks that fitted in the Limit. The trigger remembers 5,000 tasks, so it forgets the
+  oldest ones when that many newer ones have come. An older task that is not open for you at the first
+  poll starts the workflow when somebody assigns it to you, reopens it or restores it. (#75)
+- **A Tallyfy Trigger in Polling mode no longer starts twice for an item that stays on the list for very
+  long.** It remembers 5,000 items, and it forgot one that was still there when 5,000 newer ones had
+  come. On a process or blueprint with more than 5,000 comments it started for old ones at every poll.
 - **Comment Or Issue Added no longer starts for old comments when you point it at another process or
   blueprint.** The first poll after the change now learns which comments are there.
 
@@ -87,12 +97,17 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   from an expression that Tallyfy doesn't have. Choose another Status, such as Active, or remove the
   filter if you want every item. Issue on blueprints and Archived on the tasks of one guest or one
   member still give an empty list. (#63)
+- **Get User Tasks also gives a colleague's tasks in a process that only some members may open, when you
+  are one of them.** Only administrators got those. In the same way, Get My Tasks and Task Assigned To Me
+  leave out a step that a rule has hidden, when it is in a process that you may not open. (#75)
+- Get User Tasks for an ID that no member has still stops with an error, and the error now names the ID.
+  For a User ID that is no number, the error says what the field takes. (#75)
 - A Limit from an expression that gives no number, such as null or an empty text, counts as 50, the
   value that a new node starts with. It counted as 20 or 10.
-- Get Many, Get Guest Tasks, Get Tasks, List Steps, the ID Finder and the trigger in Polling mode wait
-  20 seconds when the API answers that there were too many requests, or fails to answer. Then they
-  ask again, up to three times. The lists of folders, scheduled jobs and one member's tasks, and Find
-  Form Field ID, give an error, as before.
+- Get Many, Get My Tasks, Get User Tasks, Get Guest Tasks, Get Tasks, List Steps, the ID Finder and the
+  trigger in Polling mode wait 20 seconds when the API answers that there were too many requests, or
+  fails to answer. Then they ask again, up to three times. The lists of folders and scheduled jobs, and
+  Find Form Field ID, give an error, as before.
 - When the API refuses a list, for example because the Search text is too long, the error says why.
 - **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. It was the
   address of the next page. To get the rest of a list, use Return All. An item has the fields that it
@@ -113,9 +128,9 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 - Filters that had no effect are no longer offered: Status for users, guests and groups, Tags for
   users, guests, groups, tags and the tasks of one guest or one member, Search for Get User Tasks, and
   all of them for folders.
-- Task > Get Many and Find Task ID search in the names of tasks and of their processes, as before. When
-  more than 4,000 processes have the text in their name, they also find tasks that have it in their
-  description.
+- Task > Get Many, Get My Tasks and Find Task ID search in the names of tasks and of their processes,
+  as before. When more than 4,000 processes have the text in their name, they also find tasks that have
+  it in their description.
 
 ## [1.4.2] - 2026-11-19
 

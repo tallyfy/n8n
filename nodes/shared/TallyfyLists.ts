@@ -51,10 +51,10 @@ interface Query {
 	count?: boolean;
 }
 
-/** The node's Filters as a query, and the rows `meta.visible_tasks_total` counts with them. Without a query there are none. */
+/** The node's Filters as a query, and the one that `meta.visible_tasks_total` counts. Without a query there are none. */
 interface Asked {
 	query?: Query;
-	visible?: IDataObject;
+	visible?: Query;
 }
 
 /** What a Status asks for: the rows that meet a condition, every row, or no row at all. */
@@ -67,6 +67,8 @@ export interface List {
 	/** What the user calls them. */
 	name: string;
 	path: string;
+	/** What every row meets, whatever the Filters are. */
+	only?: IDataObject;
 	/** The order without Sort By. */
 	order: IDataObject[];
 	/** Each Sort By option, and each word that Tallyfy's API has for an order. Any other leaves the order as it is. */
@@ -87,14 +89,15 @@ export interface List {
 	tags?: 'all' | 'any' | 'containing';
 	/** The rows are tasks of processes. */
 	inProcesses?: boolean;
-	/** The rows that `meta.visible_tasks_total` counts, given the Status and Tags filter. */
-	visible?: (filter?: IDataObject) => IDataObject | undefined;
+	/** The rows that `meta.visible_tasks_total` counts, given the Status and Tags filter, and the Search. */
+	visible?: (filter: IDataObject | undefined, found: Query) => Query;
 }
 
 /** A list by one of its dates, the newest first. */
 export interface Newest {
 	list: List;
-	dateColumn: string;
+	/** The Sort By that gives this order. The first column of it is the date. */
+	sort: string;
 	filter?: IDataObject;
 }
 
@@ -120,12 +123,13 @@ const state = (name: string) => where('state', 'eq', name);
 const PAST_DUE = [state('active_visible'), where('deadline', 'is_not_empty'), not(state('on_time'))];
 
 /** The Status that both the node and the trigger ask for. */
+export const TASK_ACTIVE = state('active');
 export const TASK_COMPLETED = where('status', 'eq', 'completed');
-const TASK_STATUSES = { active: state('active'), completed: TASK_COMPLETED, issue: where('has_problem', 'eq', true) };
+const TASK_STATUSES = { active: TASK_ACTIVE, completed: TASK_COMPLETED, issue: where('has_problem', 'eq', true) };
 const TASK_API_STATUSES: Record<string, Status> = {
 	all: 'every',
 	complete: TASK_COMPLETED,
-	incomplete: state('active'),
+	incomplete: TASK_ACTIVE,
 	not_started: where('status', 'eq', 'not-started'),
 	in_progress: where('status', 'eq', 'in-progress'),
 	auto_skipped: where('status', 'neq', 'auto-skipped'), // the API gives the others
@@ -138,6 +142,7 @@ const TASK_API_STATUSES: Record<string, Status> = {
 	due_date_passed: { logic: 'and', filters: PAST_DUE },
 	stalled: { logic: 'and', filters: [...PAST_DUE, not(state('overdue'))] },
 };
+const NO_TASK = { logic: 'and', filters: [TASK_COMPLETED, where('status', 'eq', 'not-started')] }; // no task is both
 const TASK_SORTS: Record<string, Sort> = {
 	created_at: 'created_at',
 	name: 'title',
@@ -150,13 +155,6 @@ const TASK_SORTS: Record<string, Sort> = {
 	completed_newest: () => [by('completed_at', 'desc'), by('position')],
 	deadline: (dir) => [by('deadline', dir), by('position')],
 	delayed: () => [by('deadline'), by('position')],
-};
-
-/** The tasks of one member. Tallyfy's API reads their Status itself, under names of its own. */
-const MEMBER_TASKS = {
-	name: "A member's tasks",
-	statuses: { active: 'active', completed: 'complete', issue: 'has_problem' },
-	apiStatuses: Object.fromEntries(['archived', ...Object.keys(TASK_API_STATUSES)].map((word) => [word, word])),
 };
 
 const PINNED_FIRST = by('is_pinned', 'desc');
@@ -230,8 +228,27 @@ export const TASKS: List = {
 	searchColumns: ['title'],
 	tags: 'containing',
 	inProcesses: true,
-	visible: (filter) => allOf(filter, where('status', 'neq', 'auto-skipped')),
+	visible: (filter) => ({ filter: allOf(filter, where('status', 'neq', 'auto-skipped')) }),
 };
+
+/** The member that User ID names. 1.4.2 also took zeros in front of the number and a slash behind it. */
+export function memberId(text: unknown): string {
+	const id = String(text).trim().replace(/^0+|\/+$/g, '');
+	if (!/^\d{1,10}$/.test(id)) throw new Error(`User ID takes the number of a member, such as 12345, and not "${text ?? ''}".`);
+	return id;
+}
+
+/** The tasks that a member has to do, alone or in a group: `me` is the connected user, and `user:12` the member with that id. */
+export function tasksOfMember(member: string): List {
+	return {
+		...TASKS,
+		name: "A member's tasks",
+		only: where('involves', 'eq', member),
+		statuses: TASK_STATUSES,
+		apiStatuses: { ...TASK_API_STATUSES, archived: NO_TASK }, // the API gave a member no archived task
+		visible: (filter, found) => ({ ...found, filter: allOf(filter, found.filter, state('active_visible')) }),
+	};
+}
 
 /** The tasks of one guest are a list of their own, under the code in the guest's link. */
 export function tasksOfGuest(guestCode: string): List {
@@ -243,7 +260,7 @@ export function tasksOfGuest(guestCode: string): List {
 		statuses: TASK_STATUSES,
 		apiStatuses: { ...TASK_API_STATUSES, archived: 'none' }, // a guest sees no archived task
 		searchColumns: ['title'],
-		visible: () => state('active_visible'),
+		visible: () => ({ filter: state('active_visible') }),
 	};
 }
 
@@ -345,10 +362,7 @@ function named<T>(entries: Record<string, T>, word: string): T | undefined {
  * every item, because a list that ignores its filter looks the same as one that applied it
  * (tallyfy/n8n#63).
  */
-function statusIn<T>(
-	list: { name: string; statuses?: Record<string, T>; apiStatuses?: Record<string, T>; unknownStatus?: T },
-	word: string,
-): T {
+function statusIn(list: List, word: string): Status {
 	const status = named({ ...list.statuses, ...list.apiStatuses }, word) ?? list.unknownStatus;
 	if (status === undefined) {
 		const options = Object.keys(list.statuses ?? {}).join(', ');
@@ -356,10 +370,6 @@ function statusIn<T>(
 	}
 	return status;
 }
-
-/** A Status of one member's tasks in the words that Tallyfy's API takes. */
-export const statusOfMemberTasks = (text: unknown): string =>
-	partsOf(text).map((word) => statusIn(MEMBER_TASKS, word)).join(',');
 
 /** What the Status filter asks for. Guests, groups and members have no status, and ignore it. */
 function statusOf(list: List, text: unknown): Status {
@@ -442,7 +452,7 @@ export class TallyfyLists {
 		const data = recordsOf(rows);
 		const meta: IDataObject = { pagination: pageOf(data, total, size) };
 		if (list.visible) {
-			meta.visible_tasks_total = visible ? (await this.page(list, { filter: visible, count: true }, 1)).total : 0;
+			meta.visible_tasks_total = visible ? (await this.page(list, { ...visible, count: true }, 1)).total : 0;
 		}
 		return { data, meta };
 	}
@@ -454,11 +464,32 @@ export class TallyfyLists {
 		return { data, meta: { pagination: pageOf(data, data.length, FOUND_BY_NAME) } };
 	}
 
-	/** The newest rows by one of the list's dates, with that date. With `among`, the newest of the first 100 of these ids. */
-	async newest({ list, dateColumn, filter }: Newest, limit: number, among?: string[]): Promise<IDataObject[]> {
-		const those = among && where('id', 'in', among.slice(0, PAGE_SIZE));
-		const query = { filter: allOf(filter, those), sort: [by(dateColumn, 'desc')], columns: [dateColumn] };
-		return (await this.page(list, query, sizeOf(limit))).rows;
+	/** The newest rows, each as its `id` and its `date`. */
+	async newest({ list, sort, filter }: Newest, most: number): Promise<IDataObject[]> {
+		const order = sortBy(list, sort) as IDataObject[];
+		const date = order[0].column as string;
+		const query = { filter, sort: order, columns: [date] };
+		const rows: IDataObject[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = await this.page(list, query, Math.min(most, PAGE_SIZE), cursor);
+			rows.push(...page.rows.map((row) => ({ id: row.id, date: row[date] })));
+			cursor = page.next;
+		} while (cursor && rows.length < most);
+		return rows;
+	}
+
+	/** The same for the first 100 of these ids. Archived rows come only when all of them are archived. */
+	async newestAmong(ids: string[], source: Newest): Promise<IDataObject[]> {
+		const those = where('id', 'in', ids.slice(0, PAGE_SIZE));
+		const rows = await this.newest({ ...source, filter: allOf(source.filter, those) }, PAGE_SIZE);
+		return rows.length ? rows : await this.newest({ ...source, filter: allOf(source.filter, those, ARCHIVED) }, PAGE_SIZE);
+	}
+
+	/** Fails when nobody in the organization has this id. */
+	async checkMember(id: string): Promise<void> {
+		const { rows } = await this.page(MEMBERS, { filter: where('id', 'eq', id) }, 1);
+		if (!rows.length) throw new Error(`No member has the ID ${id}.`);
 	}
 
 	/** The whole items of rows that `newest` gave, in the same order. One that is gone by now is left out. */
@@ -498,10 +529,10 @@ export class TallyfyLists {
 		const condition = typeof status === 'object' ? status : undefined;
 		const tags = await this.tagged(list, filters.tag);
 		if (tags === 'none') return {}; // no tag has the name
-		const visible = list.visible?.(allOf(condition, tags));
+		const found = await this.search(list, filters.q, status === ARCHIVED ? ARCHIVED : undefined);
+		const visible = list.visible?.(allOf(condition, tags), found);
 		if (status === 'none') return { visible };
-		const { filter, search } = await this.search(list, filters.q, status === ARCHIVED ? ARCHIVED : undefined);
-		const query = { filter: allOf(condition, tags, filter), search, sort: sortBy(list, filters.sort), record: true };
+		const query = { ...found, filter: allOf(condition, tags, found.filter), sort: sortBy(list, filters.sort), record: true };
 		return { query, visible };
 	}
 
@@ -563,13 +594,14 @@ export class TallyfyLists {
 	}
 
 	private async page(list: List, query: Query, size: number, cursor?: string) {
+		const filter = list.only ? allOf(list.only, query.filter) : query.filter;
 		const answer = await this.request('POST', `${list.path}/query`, {
 			v: 1,
 			columns: query.columns ?? [],
 			...(query.record && { record: true }),
 			page_size: size,
 			sort: query.sort ?? list.order,
-			...(query.filter && { filter: query.filter }),
+			...(filter && { filter }),
 			...(query.search && { search: query.search }),
 			...(query.count && { count: 'exact' }),
 			...(cursor && { cursor }),

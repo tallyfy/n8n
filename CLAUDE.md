@@ -129,15 +129,22 @@ Job resource, counted from the operation lists in `nodes/Tallyfy/Tallyfy.node.ts
   item from columns: a workflow would lose fields such as `prerun` and `taskdata`. A row without its
   `record` is an error. A `record` of null is an item that the user can no longer read, because it was
   deleted or closed to them in the meantime. The API stops counting a long list after 0.3 seconds and
-  then gives no number, a guess or a part. A `total` that is not known is null, never 0. Get My
-  Tasks, Get User Tasks, Task Assigned To Me, the comments of the trigger, folders and scheduled jobs
-  are read with GET. The option values in the node (`completed`, `draft`) never change, since saved
-  workflows hold them.
+  then gives no number, a guess or a part. A `total` that is not known is null, never 0. The
+  comments of the trigger, folders and scheduled jobs are read with GET. The tasks of one member are
+  `POST /tasks/query` with the filter `involves`, which `only` puts beside the Filters of every request
+  (#75, 2026-12-31). They have no default status: without one, 1.4.2 gave completed tasks too. The query is
+  empty for an ID that no member has, so `checkMember` makes that an error. The option values in the
+  node (`completed`, `draft`) never change, since saved workflows hold them.
 - **Testing the lists** (same date): `test/helpers/queryServer.ts` answers the queries from rows in
   memory, and refuses what the API refuses. Tests in `Lists.node.test.ts` look at the items that come
   out. A test that only compares a request with a literal would have passed with the fault of #63 in
   it. The trigger tests start from the state that 1.4.2 stored, because an active workflow keeps it
-  through an update: never rename a `seen_` key. A poll asks for ids and dates, and then once for the
+  through an update: never rename a `seen_` key. The API has no date of assignment, and a task can be
+  assigned long after it was created. So Task Assigned To Me stores the ids of the user's older tasks,
+  and no date (#75). None of these starts it later while its id is stored, not even when it is completed
+  and reopened, as it is for every item that a trigger has seen. The state holds 5,000 ids, or more when a list of comments is
+  longer, also after that list gets shorter. The ids of the whole list go in front at each store, so that
+  an item on the list never falls out and starts again. A poll asks for ids and dates, and then once for the
   whole items it starts for. The ids go into the state before that, because the next poll can come in
   the meantime. With `TALLYFY_LIVE=1` the Status tests count each list on a real API.
 - **Deferred lint rules**: `.eslintrc.json` disables six `n8n-nodes-base` rules that would force user-visible UI/behavior changes (option-sorting, maxValue removal, color widget, error classes) plus the URL-mangling `cred-class-field-documentation-url-miscased`. Re-enable during the `@n8n/node-cli` verified-node re-scaffold (issue #4 phase 2).

@@ -29,6 +29,10 @@ export class HttpFailure extends Error {
 	}
 }
 
+/** The member that the requests come from. A query calls them `me`. */
+export const ME = 'user:7';
+const AN_ASSIGNEE = /^(me|user:[1-9]\d{0,9})$/;
+
 const idOf = (value: unknown) => (value as IDataObject | null)?.id ?? value;
 
 /** What a cell holds: a list of ids for tags and members, else one value. */
@@ -57,7 +61,10 @@ function conditionsOf(filter?: IDataObject): IDataObject[] {
 function matches(row: IDataObject, filter?: IDataObject): boolean {
 	if (!filter) return true;
 	const parts = filter.filters as IDataObject[] | undefined;
-	if (!parts) return OPERATORS[filter.operator as string](cell(row, filter.column as string), filter.value);
+	if (!parts) {
+		const value = filter.value === 'me' ? ME : filter.value;
+		return OPERATORS[filter.operator as string](cell(row, filter.column as string), value);
+	}
 	if (filter.logic === 'not') return !matches(row, parts[0]);
 	return filter.logic === 'or' ? parts.some((part) => matches(row, part)) : parts.every((part) => matches(row, part));
 }
@@ -138,8 +145,12 @@ export class QueryServer {
 		if (conditions.length > 50) throw new HttpFailure('422', 'more than 50 conditions');
 		if (sort.length > 5 || new Set(sort.map((one) => one.column)).size < sort.length) throw new HttpFailure('422', 'bad sort');
 		refuseArchivedIn(body.filter as IDataObject);
-		for (const { operator, value } of conditions) {
+		for (const { column, operator, value } of conditions) {
 			if (!OPERATORS[operator as string]) throw new HttpFailure('422', `unknown operator ${operator}`);
+			if (column === 'id' && typeof value === 'number') throw new HttpFailure('422', 'an id is a text');
+			if (column === 'involves' && !AN_ASSIGNEE.test(String(value))) {
+				throw new HttpFailure('422', 'no assignee', { data: { detail: "An assignee is written 'user:<id>'." } });
+			}
 			if (Array.isArray(value) && (value.length < 1 || value.length > 100)) throw new HttpFailure('422', 'not 1 to 100 values');
 		}
 
@@ -151,7 +162,7 @@ export class QueryServer {
 		const found = table.rows
 			.filter((row) => (archived || !row.archived) && matches(row, body.filter as IDataObject))
 			.filter((row) => !body.search || [row.id, row.number].some((one) => same(one, body.search))
-				|| OPERATORS.contains([row.title, row.description, (row.process as IDataObject)?.label], body.search))
+				|| OPERATORS.contains([row.title, row.name, row.description, (row.process as IDataObject)?.label], body.search))
 			.sort((a, b) => {
 				for (const { column, dir } of [...sort, { column: 'id', dir: 'asc' }] as Array<Record<string, string>>) {
 					const [x, y] = [a[column] ?? null, b[column] ?? null];

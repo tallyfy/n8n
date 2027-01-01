@@ -20,8 +20,9 @@ import {
 	TAGS,
 	TASKS,
 	TallyfyLists,
-	statusOfMemberTasks,
+	memberId,
 	tasksOfGuest,
+	tasksOfMember,
 } from '../shared/TallyfyLists';
 import type { List, ListFilters } from '../shared/TallyfyLists';
 
@@ -4277,28 +4278,17 @@ export class Tallyfy implements INodeType {
 					}
 
 					if (operation === 'getMyTasks') {
-						// This list and the next one have no query route yet.
-						endpoint = `/organizations/${organizationId}/me/tasks`;
-						method = 'GET';
-
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as ListFilters;
-						if (filters.q) qs.q = filters.q;
-						if (filters.status) qs.status = statusOfMemberTasks(filters.status);
-						if (filters.sort) qs.sort = filters.sort;
-						if (!returnAll) qs.limit = this.getNodeParameter('limit', i);
+						responseData = await getMany(tasksOfMember('me'), i);
+						skipGenericRequest = true;
 					}
 
 					if (operation === 'getUserTasks') {
-						const userId = this.getNodeParameter('userId', i) as string;
-						endpoint = `/organizations/${organizationId}/users/${userId}/tasks`;
-						method = 'GET';
-
-						const returnAll = this.getNodeParameter('returnAll', i);
-						const filters = this.getNodeParameter('filters', i) as ListFilters;
-						if (filters.status) qs.status = statusOfMemberTasks(filters.status);
-						if (filters.sort) qs.sort = filters.sort;
-						if (!returnAll) qs.limit = this.getNodeParameter('limit', i);
+						const userId = memberId(this.getNodeParameter('userId', i));
+						responseData = await getMany(tasksOfMember(`user:${userId}`), i);
+						// The list of somebody who is no member is empty too, and it must not look like a member without tasks.
+						const tasks = Array.isArray(responseData) ? responseData : (responseData.data as IDataObject[]);
+						if (!tasks.length) await lists.checkMember(userId);
+						skipGenericRequest = true;
 					}
 
 					if (operation === 'getGuestTasks') {
@@ -5286,20 +5276,16 @@ export class Tallyfy implements INodeType {
 					body: Object.keys(body).length ? body : undefined,
 				};
 
-				// The lists that are read here take their page size from per_page and ignore limit
-				// (#55), so a Limit travels as per_page as well. limit stays in the query as it always
-				// was. The other lists are read by TallyfyLists.
+				// A list of folders takes its page size from per_page and ignores limit (#55), so a Limit
+				// travels as per_page as well. limit stays in the query as it always was. The other lists
+				// are read by TallyfyLists.
 				if (qs.limit !== undefined && qs.per_page === undefined) {
 					qs.per_page = qs.limit;
 				}
 
 				// returnAll walks every page in the loop below, so it must NOT also
 				// fire the base request here (that previously double-fetched page 1). See #5.
-				// The task lists offer Return All too, and used to return one page for it (#55).
-				if (
-					['getAll', 'getMyTasks', 'getUserTasks'].includes(operation as string) &&
-					this.getNodeParameter('returnAll', i)
-				) {
+				if (operation === 'getAll' && this.getNodeParameter('returnAll', i)) {
 					const allItems: IDataObject[] = [];
 					let hasMore = true;
 					let page = 1;
