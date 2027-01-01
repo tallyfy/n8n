@@ -80,9 +80,10 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 - **Task Assigned To Me no longer starts for an old task that moves up in the list.** When you had more
   tasks to do than the Limit, completing one brought an older one into the list, and that one started
   the workflow. Now the trigger learns your open tasks at its first poll, the newest 5,000 of them. They
-  never start the workflow, not even when you complete one and somebody reopens it. Until now that was so
-  only for the tasks that fitted in the Limit. An older task that is not open for you at the first poll
-  starts the workflow when somebody assigns it to you, reopens it or restores it. (#75)
+  do not start the workflow later, not even when you complete one and somebody reopens it. Until now that
+  was so only for the tasks that fitted in the Limit. The trigger remembers 5,000 tasks, so it forgets the
+  oldest ones when that many newer ones have come. An older task that is not open for you at the first
+  poll starts the workflow when somebody assigns it to you, reopens it or restores it. (#75)
 - **A Tallyfy Trigger in Polling mode no longer starts twice for an item that stays on the list for very
   long.** It remembers 5,000 items, and it forgot one that was still there when 5,000 newer ones had
   come. On a process or blueprint with more than 5,000 comments it started for old ones at every poll.

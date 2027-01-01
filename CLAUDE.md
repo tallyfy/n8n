@@ -141,8 +141,8 @@ Job resource, counted from the operation lists in `nodes/Tallyfy/Tallyfy.node.ts
   it. The trigger tests start from the state that 1.4.2 stored, because an active workflow keeps it
   through an update: never rename a `seen_` key. The API has no date of assignment, and a task can be
   assigned long after it was created. So Task Assigned To Me stores the ids of the user's older tasks,
-  and no date (#75). None of these starts it later, a task that is completed and reopened included, as
-  it is for every item that a trigger has seen. The state holds 5,000 ids, or more when a list of comments is
+  and no date (#75). None of these starts it later while its id is stored, not even when it is completed
+  and reopened, as it is for every item that a trigger has seen. The state holds 5,000 ids, or more when a list of comments is
   longer, also after that list gets shorter. The ids of the whole list go in front at each store, so that
   an item on the list never falls out and starts again. A poll asks for ids and dates, and then once for the
   whole items it starts for. The ids go into the state before that, because the next poll can come in
