@@ -464,12 +464,11 @@ export class TallyfyLists {
 		return { data, meta: { pagination: pageOf(data, data.length, FOUND_BY_NAME) } };
 	}
 
-	/** The newest rows, each as its `id` and its `date`. With `among`, the newest of the first 100 of these ids. */
-	async newest({ list, sort, filter }: Newest, most: number, among?: string[]): Promise<IDataObject[]> {
-		const those = among && where('id', 'in', among.slice(0, PAGE_SIZE));
+	/** The newest rows, each as its `id` and its `date`. */
+	async newest({ list, sort, filter }: Newest, most: number): Promise<IDataObject[]> {
 		const order = sortBy(list, sort) as IDataObject[];
 		const date = order[0].column as string;
-		const query = { filter: allOf(filter, those), sort: order, columns: [date] };
+		const query = { filter, sort: order, columns: [date] };
 		const rows: IDataObject[] = [];
 		let cursor: string | undefined;
 		do {
@@ -478,6 +477,13 @@ export class TallyfyLists {
 			cursor = page.next;
 		} while (cursor && rows.length < most);
 		return rows;
+	}
+
+	/** The same for the first 100 of these ids. Archived rows come only when all of them are archived. */
+	async newestAmong(ids: string[], source: Newest): Promise<IDataObject[]> {
+		const those = where('id', 'in', ids.slice(0, PAGE_SIZE));
+		const rows = await this.newest({ ...source, filter: allOf(source.filter, those) }, PAGE_SIZE);
+		return rows.length ? rows : await this.newest({ ...source, filter: allOf(source.filter, those, ARCHIVED) }, PAGE_SIZE);
 	}
 
 	/** Fails when nobody in the organization has this id. */

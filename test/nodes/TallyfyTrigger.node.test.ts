@@ -346,9 +346,23 @@ describe('TallyfyTrigger - polling goes on from the state that 1.4.2 stored', ()
 		expect(await poll()).toEqual([]);
 	});
 
-	it('does not start for an older task when a seen one is open again', async () => {
-		const tasks = [completed('1', '09:00'), completed('2', '10:00'), completed('3', null)];
+	it.each([false, true])('does not start for an older task when a seen one is open again, seen ones archived: %s', async (archived) => {
+		const tasks = [completed('0', '08:00'), completed('1', '09:00'), completed('2', '10:00'), completed('3', null)];
+		tasks[2].archived = tasks[3].archived = archived;
 		const { poll } = polling('taskCompleted', { tasks }, { limit: 2 }, { seen_taskCompleted_tasks_completed: ['3', '2'] });
+		expect(await poll()).toEqual([]);
+	});
+
+	it.each([
+		['processLaunched', 'runs', launched, 'seen_processLaunched_runs_all'],
+		['taskCompleted', 'tasks', completed, 'seen_taskCompleted_tasks_completed'],
+	])('%s: does not start for an old one when every seen one is archived by now', async (event, name, make, seen) => {
+		const rows = [make('1', '08:00'), make('2', '09:00'), make('3', '10:00'), make('4', '11:00'), make('5', '12:00')];
+		const { poll } = polling(event, { [name]: rows }, { limit: 2 }, { [seen]: ['4', '3'] });
+		rows[3].archived = rows[2].archived = true;
+		rows[0].archived = true; // and one that 1.4.2 has not seen
+		expect(await poll()).toEqual(['5']);
+		rows[4].archived = true;
 		expect(await poll()).toEqual([]);
 	});
 
@@ -1150,6 +1164,15 @@ describe('TallyfyTrigger - Task Assigned To Me', () => {
 			const { poll } = from(['5', '4'], tasks);
 			expect(await poll()).toEqual([]);
 			expect(await poll()).toEqual([]);
+		});
+
+		it('starts for no old one when the seen ones are archived by now', async () => {
+			const tasks = [...five(), assigned('6', '11:00')];
+			tasks[4].archived = tasks[3].archived = true;
+			const { poll } = from(['5', '4'], tasks);
+			expect(await poll()).toEqual(['6']);
+			complete(tasks[5], tasks[2]);
+			expect(await poll()).toEqual([]); // 1 moves up
 		});
 
 		it('starts for one that was assigned while the package was updated', async () => {

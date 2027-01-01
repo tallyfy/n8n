@@ -670,7 +670,7 @@ export class TallyfyTrigger implements INodeType {
 		let allMine: IDataObject[] = [];
 		if (since === undefined) {
 			const dated = isAssigned ? CREATED : source; // a task that is no longer the user's to do has its date too
-			since = cutOffAt(dated && isCutOff && before.length ? await lists.newest(dated, before.length, before) : []);
+			since = cutOffAt(dated && isCutOff && before.length ? await lists.newestAmong(before, dated) : []);
 			if (isAssigned && since) allMine = await lists.newest(ASSIGNED, SEEN_CAP);
 			staticData[sinceKey] = isAssigned ? '' : since;
 		}
