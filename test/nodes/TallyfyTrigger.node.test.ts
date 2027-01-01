@@ -1079,6 +1079,16 @@ describe('TallyfyTrigger - Task Assigned To Me', () => {
 		expect(await poll()).toEqual(['new']);
 	});
 
+	it('does not start for one that was there at the first poll and is completed and open again', async () => {
+		const tasks = five();
+		const { poll } = polling('taskAssigned', { tasks }, { limit: 2 });
+		expect(await poll()).toEqual([]);
+		complete(...tasks.slice(1));
+		expect(await poll()).toEqual([]);
+		tasks[2] = assigned('3', '03:00');
+		expect(await poll()).toEqual([]);
+	});
+
 	it('starts for a task that is older than all the others, when somebody assigns it now', async () => {
 		const tasks = [...five(), assigned('old', '00:30', { involves: [] })];
 		const { poll } = polling('taskAssigned', { tasks }, { limit: 2 });
