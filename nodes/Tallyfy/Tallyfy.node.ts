@@ -114,6 +114,21 @@ export function toScheduleTime(value: unknown): string | undefined {
 }
 
 /**
+ * The people named in the Assign fields of a task update, as the API takes them, or undefined when
+ * nobody is named. Leave `owners` out of the request then. The API takes three empty lists as
+ * "no people" and removes everyone from the task.
+ */
+function namedOwners(fields: IDataObject): IDataObject | undefined {
+	const list = (value: unknown) => (value ? (value as string).split(',').map((one) => one.trim()) : []);
+	if (!fields.assignUsers && !fields.assignGuests && !fields.assignGroups) return undefined;
+	return {
+		users: list(fields.assignUsers),
+		guests: list(fields.assignGuests),
+		groups: list(fields.assignGroups),
+	};
+}
+
+/**
  * Put weekdays on a schedule so either API reads them: the list in `days_of_week`
  * (api-v2#8974) and the earliest day in `day_of_week` (api-v2 production, which stores one).
  * Each API ignores the key it does not know.
@@ -1371,21 +1386,21 @@ export class Tallyfy implements INodeType {
 						name: 'assignGroups',
 						type: 'string',
 						default: '',
-						description: 'Comma-separated list of group IDs to assign',
+						description: 'Comma-separated list of group IDs. The people you name here replace everyone on the task. Leave the three Assign fields empty to keep them.',
 					},
 					{
 						displayName: 'Assign Guests',
 						name: 'assignGuests',
 						type: 'string',
 						default: '',
-						description: 'Comma-separated list of guest emails to assign',
+						description: 'Comma-separated list of guest emails. The people you name here replace everyone on the task. Leave the three Assign fields empty to keep them.',
 					},
 					{
 						displayName: 'Assign Users',
 						name: 'assignUsers',
 						type: 'string',
 						default: '',
-						description: 'Comma-separated list of user IDs to assign',
+						description: 'Comma-separated list of user IDs. The people you name here replace everyone on the task. Leave the three Assign fields empty to keep them.',
 					},
 					{
 						displayName: 'Max Assignable',
@@ -4217,25 +4232,13 @@ export class Tallyfy implements INodeType {
 						body.title = updateFields.title || this.getNodeParameter('title', i) as string;
 						body.deadline = updateFields.deadline || this.getNodeParameter('deadline', i) as string;
 						
-						// Handle assignee updates - owners is required
-						body.owners = { users: [], guests: [], groups: [] };
-						
-						if (updateFields.assignUsers) {
-							(body.owners as IDataObject).users = (updateFields.assignUsers as string).split(',').map(id => id.trim());
-							delete updateFields.assignUsers;
-						}
-						if (updateFields.assignGuests) {
-							(body.owners as IDataObject).guests = (updateFields.assignGuests as string).split(',').map(email => email.trim());
-							delete updateFields.assignGuests;
-						}
-						if (updateFields.assignGroups) {
-							(body.owners as IDataObject).groups = (updateFields.assignGroups as string).split(',').map(id => id.trim());
-							delete updateFields.assignGroups;
-						}
+						const owners = namedOwners(updateFields);
+						if (owners) body.owners = owners;
 						
 						// Remove the fields we've already handled
-						delete updateFields.title;
-						delete updateFields.deadline;
+						for (const handled of ['title', 'deadline', 'assignUsers', 'assignGuests', 'assignGroups']) {
+							delete updateFields[handled];
+						}
 						
 						Object.assign(body, updateFields);
 					}
@@ -4345,13 +4348,8 @@ export class Tallyfy implements INodeType {
 						if (f.max_assignable !== undefined && f.max_assignable !== '') body.max_assignable = f.max_assignable;
 						if (f.taskdata) body.taskdata = asObject(f.taskdata);
 
-						if (f.assignUsers || f.assignGuests || f.assignGroups) {
-							const owners: IDataObject = { users: [], guests: [], groups: [] };
-							if (f.assignUsers) (owners.users as string[]) = (f.assignUsers as string).split(',').map(id => id.trim());
-							if (f.assignGuests) (owners.guests as string[]) = (f.assignGuests as string).split(',').map(email => email.trim());
-							if (f.assignGroups) (owners.groups as string[]) = (f.assignGroups as string).split(',').map(id => id.trim());
-							body.owners = owners;
-						}
+						const owners = namedOwners(f);
+						if (owners) body.owners = owners;
 					}
 				}
 

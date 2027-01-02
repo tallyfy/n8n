@@ -48,6 +48,11 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 `test/scripts/check-changelog.test.ts`.
 
 ## [Unreleased]
+### Fixed
+- **Task > Update Properties keeps the people on a one-off task.** When all three Assign fields were
+  empty, the node removed everyone from the task, so a workflow that only changed the title took its
+  people away too. Now they stay. The people you do name still replace everyone on the task, and the
+  help text of the three fields says so.
 
 ## [1.4.2] - 2026-11-19
 
