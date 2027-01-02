@@ -1,5 +1,5 @@
 import type { INode, INodeExecutionData, INodeParameters } from 'n8n-workflow';
-import { NodeApiError, NodeHelpers, NodeOperationError } from 'n8n-workflow';
+import { NodeApiError, NodeHelpers, NodeOperationError, Workflow } from 'n8n-workflow';
 import { Tallyfy, seatPoolExhaustedMessage } from '../../nodes/Tallyfy/Tallyfy.node';
 import { createContextMock, requestAt, credentialAt } from '../helpers/mocks';
 
@@ -1074,6 +1074,58 @@ describe('Tallyfy node - request building', () => {
 				}
 			});
 
+			/** The description of the error for an empty value. */
+			const describeEmpty = async (fieldType: string): Promise<string> => {
+				const { ctx } = createContextMock({ params: { ...base, fieldType, ...empty[fieldType][1][0] } });
+				const error = await new Tallyfy().execute.call(ctx).catch((e) => e);
+				expect(error).toBeInstanceOf(NodeOperationError);
+				return error.description;
+			};
+
+			it.each(fieldTypes)('%s: the error says what the switch does to the other items', async (fieldType) => {
+				const description = await describeEmpty(fieldType);
+				expect(description).toContain('clears the stored answer for every item');
+				expect(description).toContain('Put the whole expression of your own value in place of $json.note, both times.');
+				expect(description).toContain('An item whose value is undefined, because the field is missing, is not cleared and stops with this error.');
+				const forTable = 'Value (JSON) also needs one entry for each of its columns. The switch alone does not clear it.';
+				expect(description.includes(forTable)).toBe(fieldType === 'table');
+			});
+
+			it.each([
+				['$json.note', { note: '' }, true],
+				['$json.note', { note: '  ' }, true],
+				['$json.note', { note: null }, true],
+				['$json.note', { note: [] }, true],
+				// A wrong name looks the same as a missing field, and it must not clear every item.
+				['$json.note', { comment: 'Hello' }, false],
+				['$json.note', { note: 'Hello' }, false],
+				['$json.note', { note: '0' }, false],
+				['$json.note', { note: 0 }, false],
+				// A value of two fields is empty only when both are.
+				['$json.street + $json.city', { street: '', city: '' }, true],
+				['$json.street + $json.city', { street: '', city: 'Berlin' }, false],
+				// Without the brackets in the example this gives the text "true", which turns the switch on.
+				['$json.first || $json.second', { first: 'true' }, false],
+			])('the example in the error, for the value %s, read by n8n for %j, gives %p', async (own, json, clears) => {
+				const [example] = (await describeEmpty('text')).match(/\{\{.*\}\}/) ?? [];
+				expect(example).toBeDefined();
+				const nodeType = new Tallyfy();
+				const workflow = new Workflow({
+					nodes: [NODE as INode],
+					connections: {},
+					active: false,
+					nodeTypes: {
+						getByName: () => nodeType,
+						getByNameAndVersion: () => nodeType,
+						getKnownTypes: () => ({}),
+					},
+				});
+				const value = workflow.expression.getParameterValue(
+					`=${example?.split('$json.note').join(own)}`, null, 0, 0, NODE.name, [{ json }], 'manual', {},
+				);
+				expect(value).toBe(clears);
+			});
+
 			it.each(fieldTypes)('%s: the switch clears the answer, whatever the value is', async (fieldType) => {
 				// A table is refused without one entry for each of its columns.
 				const cleared = { multiselect: [], file: [], table: [[], []] }[fieldType] ?? null;
@@ -1092,6 +1144,12 @@ describe('Tallyfy node - request building', () => {
 			it.each([0, '0', false, new Date('2027-01-04T00:00:00Z')])('takes %p for a value', async (fieldValue) => {
 				const { httpMock } = await run({ ...base, fieldValue });
 				expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: fieldValue });
+			});
+
+			it('takes a number from an expression for Option ID', async () => {
+				const params = { ...base, fieldType: 'dropdown', dropdownOptionId: 2, dropdownOptionText: 'Option B' };
+				const { httpMock } = await run(params);
+				expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: { id: 2, text: 'Option B' } });
 			});
 
 			it('takes a table column that holds its cells as its value', async () => {
