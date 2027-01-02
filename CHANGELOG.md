@@ -68,7 +68,8 @@ These stop with an error, so change them first:
   node has no other filter for it.
 - **`archived` together with another status**, such as `archived,complete` from an expression, on
   blueprints or tasks. The archived ones were left out without a word. Use a second node for them.
-- **A Search of more than 500 characters.** Use a shorter text.
+- **A Search of more than 500 characters, or a Search Term that long in the ID Finder.** Use a shorter text.
+- **User ID 0 on Get User Tasks.** It gave your own tasks. Use Get My Tasks for them.
 
 These go on, and they can get other items. Check the steps behind them:
 
@@ -79,18 +80,22 @@ These go on, and they can get other items. Check the steps behind them:
   gave none, and now it gives the archived ones.
 - **Status Archived on tasks** gave none, and now it gives the archived ones.
 - **Tags.** Processes took IDs only, and blueprints and tasks took names only. Now each takes both. A list
-  that came back empty for this reason has items now.
+  that came back empty for this reason has items now. A list of tasks also has the tasks that carry the
+  tag themselves, such as a one-off task. Before, it had only the ones whose process carries it.
 - **Search on groups and on the tasks of a guest** had no effect. Now the list has only what matches.
 - **Process > Get Tasks** gives every task. It gave the first 10.
 - **Sort By** works on more lists now, see below. So a list with a Limit can begin with other items.
-- **A Limit from an expression that gives no number**, such as null or an empty text, counts as 50, the
-  value that a new node starts with. It counted as 20 or 10.
+- **A Limit from an expression that gives no number**, such as null, an empty text or a field that isn't
+  there, counts as 50, the value that a new node starts with. Before, it counted as 20 or 10. On users and
+  guests, a field that isn't there gave all of them, up to 9,999 users or 999 guests. Use Return All if you
+  need more than 50.
 - **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. A workflow that
   read the address of the next page there gets only the first page. Use Return All. An item has the
   fields that it had.
 - **Get User Tasks, Get My Tasks and the triggers in Polling mode** differ in some cases, see below. The
-  update itself starts no workflow. If you want a higher Limit for Task Assigned To Me, set it after the
-  first poll with the new version, because older tasks can start the workflow otherwise.
+  update itself starts no workflow. If you want a higher Limit for New Process Launched, Task Completed or
+  Task Assigned To Me, set it after the first poll with the new version. Otherwise older items can start
+  the workflow.
 
 ### Fixed
 - **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
