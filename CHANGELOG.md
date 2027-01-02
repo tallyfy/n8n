@@ -52,11 +52,14 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 - **Task > Update Properties keeps the people on a one-off task.** When all three Assign fields were
   empty, the node removed everyone from the task, so a workflow that only changed the title took its
   people away too. Now they stay. The people you do name still replace everyone on the task, and the
-  help text of the three fields says so.
+  help text of the three fields says so. If you left the fields empty to take everyone off a task, do
+  that in Tallyfy from now on. If you leave them empty and set Max Assignable to a limit lower than the
+  number of people on the task, the step now stops with an error. Tasks that have lost their people stay
+  as they are. (#77)
 - **Form Field > Update Value no longer clears an Assignees answer when its three fields are empty.** The
   node sent an empty answer, and the people who were stored in the field were gone without an error. Now
   the step stops and says what to fill in. To clear the answer on purpose, choose the Field Type
-  Multi-Select and leave its value at `[]`.
+  Multi-Select and leave its value at `[]`. (#80)
 - **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
   processes, went out under a name that the API doesn't know. The API ignored them, so the list
   came back whole or empty. Now Completed gives completed processes and tasks, Archived gives
