@@ -48,34 +48,67 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 `test/scripts/check-changelog.test.ts`.
 
 ## [Unreleased]
+
+## [1.5.0] - 2027-01-02
+
+### Before you update
+
+Some workflows stop with an error after this update, and some get other items than before. Look for
+yours in the two lists. Get Many on folders and on scheduled jobs works as before. If you come from 1.4.2
+or older, read the entries of 1.4.3 as well. Task > Update Properties and Form Field > Update Value
+changed there.
+
+These stop with an error, so change them first:
+
+- **Status Draft on processes or tasks**, and on the tasks of one guest or one member. They have no
+  drafts. On processes the filter was ignored, so the workflow went on with every process. Choose
+  another Status, or remove the filter if you want every item. (#63)
+- **A Status from an expression that the list doesn't have**, on processes, tasks or tags. The error names
+  the ones to choose from. The words of Tallyfy's API, such as `complete` and `overdue` for tasks or
+  `special` and `activeProcesses` for tags, go on working. `archivedTemplates` on tags does not, and the
+  node has no other filter for it.
+- **`archived` together with another status**, such as `archived,complete` from an expression, on
+  blueprints or tasks. The archived ones were left out without a word. Use a second node for them.
+- **A Search of more than 500 characters, or a Search Term that long in the ID Finder.** Use a shorter text.
+- **User ID 0 on Get User Tasks.** It gave your own tasks. Use Get My Tasks for them.
+
+These go on, and they can get other items. Check the steps behind them:
+
+- **Status on blueprints.** Active gave a few blueprints or none. Now it gives every one that isn't
+  archived. Archived and Draft gave none, and now they give the archived ones and the ones that are not
+  marked as completed.
+- **Status on processes.** Completed gave every process, and now it gives the completed ones. Archived
+  gave none, and now it gives the archived ones.
+- **Status Archived on tasks** gave none, and now it gives the archived ones.
+- **Tags.** Processes took IDs only, and blueprints and tasks took names only. Now each takes both. A list
+  that came back empty for this reason has items now. A list of tasks also has the tasks that carry the
+  tag themselves, such as a one-off task. Before, it had only the ones whose process carries it.
+- **Search on groups and on the tasks of a guest** had no effect. Now the list has only what matches.
+- **Process > Get Tasks** gives every task. It gave the first 10.
+- **Sort By** works on more lists now, see below. So a list with a Limit can begin with other items.
+- **A Limit from an expression that gives no number**, such as null, an empty text or a field that isn't
+  there, counts as 50, the value that a new node starts with. Before, it counted as 20 or 10. On users and
+  guests, a field that isn't there gave all of them, up to 9,999 users or 999 guests. Use Return All if you
+  need more than 50.
+- **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. A workflow that
+  read the address of the next page there gets only the first page. Use Return All. An item has the
+  fields that it had.
+- **Get User Tasks, Get My Tasks and the triggers in Polling mode** differ in some cases, see below. If
+  you come from 1.4.1 or newer, the update itself starts no workflow. If you want a higher Limit for New
+  Process Launched, Task Completed or Task Assigned To Me, set it after the first poll with the new
+  version. Otherwise older items can start the workflow.
+- **Task Completed and Task Assigned To Me in Polling mode, if you come from 1.4.0 or older.** The first
+  poll can start the workflow for older tasks, up to the Limit, because those versions looked at other
+  tasks. To avoid it, switch the workflow off before you update. After the update, rename the trigger and
+  switch the workflow on again. A task that was finished or assigned while the workflow was off then starts
+  nothing.
+
 ### Fixed
-- **Task > Update Properties keeps the people on a one-off task.** When all three Assign fields were
-  empty, the node removed everyone from the task, so a workflow that only changed the title took its
-  people away too. Now they stay. The people you do name still replace everyone on the task, and the
-  help text of the three fields says so. If you left the fields empty to take everyone off a task, do
-  that in Tallyfy from now on. If you leave them empty and set Max Assignable to a new limit that is
-  lower than the number of people on the task, the step now stops with an error. Tasks that have lost
-  their people stay as they are. (#77)
-- **Form Field > Update Value no longer clears an Assignees answer when its three fields are empty.** The
-  node sent an empty answer, and the people who were stored in the field were gone without an error. Now
-  the step stops and says what to fill in. To clear the answer on purpose, turn on Clear The Answer, see
-  below. (#80)
-- **Form Field > Update Value clears an answer only when its new switch, Clear The Answer, is on.** An
-  expression that gave nothing, or the Value (JSON) of a Multi-Select or a File that was left at `[]`, could
-  clear the stored answer without an error. Now an empty value stops the step for every Field Type, and the
-  error says what to fill in. **A workflow that clears an answer with an empty value has to turn the switch
-  on.** It then clears the answer for every item. To clear it for some items only, give the switch an
-  expression such as `{{ ($json.note) === null || String($json.note).trim() === '' }}`, with the whole
-  expression of your own value in place of `$json.note`, both times. An item whose value is undefined,
-  because the field is missing, is not cleared and stops the step. To clear a table, Value (JSON) still
-  needs one entry for each of its columns. Option ID also takes a number from an expression now, which
-  stopped the step before. (#83)
 - **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
   processes, went out under a name that the API doesn't know. The API ignored them, so the list
-  came back whole or empty. Now Completed gives completed processes and tasks, Archived gives
-  archived ones, and Draft gives the blueprints that are not marked as completed. A workflow that
-  was saved with one of these values gives the right items after the update. Draft on processes and
-  tasks is the exception, see below. (#63)
+  came back whole or empty. A workflow that was saved with one of these values gives the right items
+  after the update. Draft on processes and tasks is the exception, see above. Issue on blueprints and
+  Archived on the tasks of one guest or one member still give an empty list. (#63)
 - **Return All gives each item once.** The node went by page number, so an item could come twice or
   be left out when the list changed in the meantime. It now goes from page to page by a cursor. One
   thing can still be missed: an item that somebody edits in the meantime, in a list that is in the
@@ -86,10 +119,6 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   so Updated Date leaves them in their usual order. On processes it had no effect either. There it now
   goes by the last activity, such as a finished task or a comment, because finishing a task doesn't
   change the `last_updated` of a process.
-- **Tags takes names and IDs.** Before, processes took IDs only, and blueprints and tasks took names
-  only.
-- **Search works on groups and on the tasks of a guest.**
-- **Process > Get Tasks gives every task.** It gave the first 10.
 - **A Tallyfy Trigger in Polling mode starts for the first item after a poll that found nothing.** It
   took that item for a part of the backlog. This holds for a new process, a completed task, a task
   assigned to you and a comment.
@@ -112,27 +141,17 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   blueprint.** The first poll after the change now learns which comments are there.
 
 ### Changed
-- **A workflow with the status Draft on processes or tasks stops with an error.** Processes and tasks
-  have no drafts. The filter was ignored, so the workflow went on with every process or task, as if
-  nothing had been chosen. This holds for the tasks of one guest or one member too, and for a status
-  from an expression that Tallyfy doesn't have. Choose another Status, such as Active, or remove the
-  filter if you want every item. Issue on blueprints and Archived on the tasks of one guest or one
-  member still give an empty list. (#63)
+- When the API refuses a list, the error says why.
 - **Get User Tasks also gives a colleague's tasks in a process that only some members may open, when you
-  are one of them.** Only administrators got those. In the same way, Get My Tasks and Task Assigned To Me
+  are one of them.** Only administrators got those. It also gives a colleague's tasks in a process that was
+  restricted before and is open to everyone now. In the same way, Get My Tasks and Task Assigned To Me
   leave out a step that a rule has hidden, when it is in a process that you may not open. (#75)
 - Get User Tasks for an ID that no member has still stops with an error, and the error now names the ID.
   For a User ID that is no number, the error says what the field takes. (#75)
-- A Limit from an expression that gives no number, such as null or an empty text, counts as 50, the
-  value that a new node starts with. It counted as 20 or 10.
 - Get Many, Get My Tasks, Get User Tasks, Get Guest Tasks, Get Tasks, List Steps, the ID Finder and the
   trigger in Polling mode wait 20 seconds when the API answers that there were too many requests, or
   fails to answer. Then they ask again, up to three times. The lists of folders and scheduled jobs, and
   Find Form Field ID, give an error, as before.
-- When the API refuses a list, for example because the Search text is too long, the error says why.
-- **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. It was the
-  address of the next page. To get the rest of a list, use Return All. An item has the fields that it
-  had.
 - **`total`, `total_pages` and `visible_tasks_total` can be null** in the `meta` of a list with a
   Limit, when there are very many items to count. The API stops counting after a moment, and the node
   does not pass on a guess.
@@ -141,17 +160,37 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   the first, an item without a value, such as a task without a deadline, comes at the end and not at
   the start.
 - Blueprint > List Steps and Process > Get Tasks give all of it as one page in `meta.pagination`.
-- A tag status from an expression that Tallyfy's API doesn't have stops the workflow with an error, and
-  so does `archivedTemplates`, which the node can no longer filter by. The other words, such as
-  `special` and `activeProcesses`, go on working.
-- Archived together with another status, such as `archived,complete` from an expression, stops the
-  workflow with an error on blueprints and tasks. The archived ones were left out without a word.
 - Filters that had no effect are no longer offered: Status for users, guests and groups, Tags for
   users, guests, groups, tags and the tasks of one guest or one member, Search for Get User Tasks, and
   all of them for folders.
 - Task > Get Many, Get My Tasks and Find Task ID search in the names of tasks and of their processes,
   as before. When more than 4,000 processes have the text in their name, they also find tasks that have
   it in their description.
+
+## [1.4.3] - 2027-01-02
+
+### Fixed
+- **Task > Update Properties keeps the people on a one-off task.** When all three Assign fields were
+  empty, the node removed everyone from the task, so a workflow that only changed the title took its
+  people away too. Now they stay. The people you do name still replace everyone on the task, and the
+  help text of the three fields says so. If you left the fields empty to take everyone off a task, do
+  that in Tallyfy from now on. If you leave them empty and set Max Assignable to a new limit that is
+  lower than the number of people on the task, the step now stops with an error. Tasks that have lost
+  their people stay as they are. (#77)
+- **Form Field > Update Value no longer clears an Assignees answer when its three fields are empty.** The
+  node sent an empty answer, and the people who were stored in the field were gone without an error. Now
+  the step stops and says what to fill in. To clear the answer on purpose, turn on Clear The Answer, see
+  below. (#80)
+- **Form Field > Update Value clears an answer only when its new switch, Clear The Answer, is on.** An
+  expression that gave nothing, or the Value (JSON) of a Multi-Select or a File that was left at `[]`, could
+  clear the stored answer without an error. Now an empty value stops the step for every Field Type, and the
+  error says what to fill in. **A workflow that clears an answer with an empty value has to turn the switch
+  on.** It then clears the answer for every item. To clear it for some items only, give the switch an
+  expression such as `{{ ($json.note) === null || String($json.note).trim() === '' }}`, with the whole
+  expression of your own value in place of `$json.note`, both times. An item whose value is undefined,
+  because the field is missing, is not cleared and stops the step. To clear a table, Value (JSON) still
+  needs one entry for each of its columns. Option ID also takes a number from an expression now, which
+  stopped the step before. (#83)
 
 ## [1.4.2] - 2026-11-19
 
