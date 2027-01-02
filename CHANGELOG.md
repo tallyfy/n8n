@@ -53,6 +53,10 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   empty, the node removed everyone from the task, so a workflow that only changed the title took its
   people away too. Now they stay. The people you do name still replace everyone on the task, and the
   help text of the three fields says so.
+- **Form Field > Update Value no longer clears an Assignees answer when its three fields are empty.** The
+  node sent an empty answer, and the people who were stored in the field were gone without an error. Now
+  the step stops and says what to fill in. To clear the answer on purpose, choose the Field Type
+  Multi-Select and leave its value at `[]`.
 - **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
   processes, went out under a name that the API doesn't know. The API ignored them, so the list
   came back whole or empty. Now Completed gives completed processes and tasks, Archived gives

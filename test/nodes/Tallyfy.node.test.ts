@@ -1007,6 +1007,20 @@ describe('Tallyfy node - request building', () => {
 			});
 		});
 
+		it.each(['', ' , '])('refuses an assignees value that names nobody (%j), because it would clear the answer', async (empty) => {
+			const { ctx, httpMock } = createContextMock({
+				params: {
+					...base,
+					fieldType: 'assignees_form',
+					assigneesUsers: empty,
+					assigneesGuests: empty,
+					assigneesGroups: empty,
+				},
+			});
+			await expect(new Tallyfy().execute.call(ctx)).rejects.toThrow(/Name at least one person or group/);
+			expect(httpMock).not.toHaveBeenCalled();
+		});
+
 		it('POSTs to the guest endpoint with the guest code in the {guest} slot (#47)', async () => {
 			// api-v2 binds {guest} by the guest's code, never by email.
 			const { httpMock } = await run({
