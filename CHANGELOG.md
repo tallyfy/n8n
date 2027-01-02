@@ -56,13 +56,19 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   empty, the node removed everyone from the task, so a workflow that only changed the title took its
   people away too. Now they stay. The people you do name still replace everyone on the task, and the
   help text of the three fields says so. If you left the fields empty to take everyone off a task, do
-  that in Tallyfy from now on. If you leave them empty and set Max Assignable to a limit lower than the
-  number of people on the task, the step now stops with an error. Tasks that have lost their people stay
-  as they are. (#77)
+  that in Tallyfy from now on. If you leave them empty and set Max Assignable to a new limit that is
+  lower than the number of people on the task, the step now stops with an error. Tasks that have lost
+  their people stay as they are. (#77)
 - **Form Field > Update Value no longer clears an Assignees answer when its three fields are empty.** The
   node sent an empty answer, and the people who were stored in the field were gone without an error. Now
-  the step stops and says what to fill in. To clear the answer on purpose, choose the Field Type
-  Multi-Select and leave its value at `[]`. (#80)
+  the step stops and says what to fill in. To clear the answer on purpose, turn on Clear The Answer, see
+  below. (#80)
+- **Form Field > Update Value clears an answer only when its new switch, Clear The Answer, is on.** An
+  expression that gave nothing, or a Value (JSON) that was left at `[]`, could clear the stored answer without
+  an error. Now an empty value stops the step for every Field Type, and the error says what to fill in.
+  **A workflow that clears an answer with an empty value has to turn the switch on.** To clear the answer
+  for some items only, give the switch an expression such as `{{ $json.note === '' }}`. To clear a table,
+  Value (JSON) still needs one entry for each of its columns. (#83)
 
 ## [1.4.2] - 2026-11-19
 
