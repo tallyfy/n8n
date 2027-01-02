@@ -1,5 +1,5 @@
 import type { INode, INodeExecutionData, INodeParameters } from 'n8n-workflow';
-import { NodeApiError, NodeHelpers, NodeOperationError } from 'n8n-workflow';
+import { NodeApiError, NodeHelpers, NodeOperationError, Workflow } from 'n8n-workflow';
 import { Tallyfy, seatPoolExhaustedMessage } from '../../nodes/Tallyfy/Tallyfy.node';
 import { createContextMock, requestAt, credentialAt } from '../helpers/mocks';
 
@@ -1055,6 +1055,9 @@ describe('Tallyfy node - request building', () => {
 				],
 			};
 
+			/** Turns the switch on only for an item that has no note. */
+			const clearWhenEmpty = "{{ String($json.note ?? '').trim() === '' }}";
+
 			it('covers every Field Type that the node offers', () => {
 				const offered = new Tallyfy().description.properties.find(({ name }) => name === 'fieldType');
 				const values = (offered?.options ?? []).map((option) => (option as { value: string }).value);
@@ -1072,6 +1075,44 @@ describe('Tallyfy node - request building', () => {
 					);
 					expect(httpMock).not.toHaveBeenCalled();
 				}
+			});
+
+			it.each(fieldTypes)('%s: the error says what the switch does to the other items', async (fieldType) => {
+				const { ctx } = createContextMock({ params: { ...base, fieldType, ...empty[fieldType][1][0] } });
+				const error: NodeOperationError = await new Tallyfy().execute.call(ctx).then(
+					() => { throw new Error('The step did not stop.'); },
+					(e) => e,
+				);
+				expect(error.description).toContain('clears the stored answer for every item');
+				expect(error.description).toContain(`such as ${clearWhenEmpty}.`);
+				const forTable = 'Value (JSON) also needs one entry for each of its columns. The switch alone does not clear it.';
+				expect(error.description?.includes(forTable)).toBe(fieldType === 'table');
+			});
+
+			it.each([
+				[{ note: '' }, true],
+				[{ note: '  ' }, true],
+				[{ note: null }, true],
+				[{}, true],
+				[{ note: 'Hello' }, false],
+				[{ note: '0' }, false],
+				[{ note: 0 }, false],
+			])('the expression in the error, read by n8n for %j, gives %p', (json, clears) => {
+				const nodeType = new Tallyfy();
+				const workflow = new Workflow({
+					nodes: [NODE as INode],
+					connections: {},
+					active: false,
+					nodeTypes: {
+						getByName: () => nodeType,
+						getByNameAndVersion: () => nodeType,
+						getKnownTypes: () => ({}),
+					},
+				});
+				const value = workflow.expression.getParameterValue(
+					`=${clearWhenEmpty}`, null, 0, 0, NODE.name, [{ json }], 'manual', {},
+				);
+				expect(value).toBe(clears);
 			});
 
 			it.each(fieldTypes)('%s: the switch clears the answer, whatever the value is', async (fieldType) => {
@@ -1092,6 +1133,12 @@ describe('Tallyfy node - request building', () => {
 			it.each([0, '0', false, new Date('2027-01-04T00:00:00Z')])('takes %p for a value', async (fieldValue) => {
 				const { httpMock } = await run({ ...base, fieldValue });
 				expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: fieldValue });
+			});
+
+			it('takes a number from an expression for Option ID', async () => {
+				const params = { ...base, fieldType: 'dropdown', dropdownOptionId: 2, dropdownOptionText: 'Option B' };
+				const { httpMock } = await run(params);
+				expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: { id: 2, text: 'Option B' } });
 			});
 
 			it('takes a table column that holds its cells as its value', async () => {

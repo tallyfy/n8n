@@ -63,9 +63,11 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 - **Form Field > Update Value clears an answer only when its new switch, Clear The Answer, is on.** An
   expression that gave nothing, or a Value (JSON) that was left at `[]`, could clear the stored answer without
   an error. Now an empty value stops the step for every Field Type, and the error says what to fill in.
-  **A workflow that clears an answer with an empty value has to turn the switch on.** To clear the answer
-  for some items only, give the switch an expression such as `{{ $json.note === '' }}`. To clear a table,
-  Value (JSON) still needs one entry for each of its columns. (#83)
+  **A workflow that clears an answer with an empty value has to turn the switch on.** It then clears the
+  answer for every item. To clear it for some items only, give the switch an expression such as
+  `{{ String($json.note ?? '').trim() === '' }}`. To clear a table, Value (JSON) still needs one entry for
+  each of its columns. Option ID also takes a number from an expression now, which stopped the step
+  before. (#83)
 - **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
   processes, went out under a name that the API doesn't know. The API ignored them, so the list
   came back whole or empty. Now Completed gives completed processes and tasks, Archived gives
