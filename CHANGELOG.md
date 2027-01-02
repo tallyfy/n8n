@@ -99,7 +99,8 @@ These go on, and they can get other items. Check the steps behind them:
 - **Task Completed and Task Assigned To Me in Polling mode, if you come from 1.4.0 or older.** The first
   poll can start the workflow for older tasks, up to the Limit, because those versions looked at other
   tasks. To avoid it, switch the workflow off before you update. After the update, rename the trigger and
-  switch the workflow on again.
+  switch the workflow on again. A task that was finished or assigned while the workflow was off then starts
+  nothing.
 
 ### Fixed
 - **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
