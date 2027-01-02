@@ -51,7 +51,7 @@ Create One-Off, Get, Get Many, Update Properties, Complete (with approve/reject 
 
 #### 📝 Form Field
 
-Get Fields (from a process or blueprint) and Update Value (as a member or a guest). On template steps you can Add, Update, Move, and Delete a field, and Get or Update its dropdown options. You can also manage the template kickoff (prerun) form: Add, Update, Delete, and Reorder kickoff fields.
+Get Fields (from a process or blueprint) and Update Value (as a member or a guest). Update Value stops when the value is empty, and its switch Clear The Answer clears a stored answer. On template steps you can Add, Update, Move, and Delete a field, and Get or Update its dropdown options. You can also manage the template kickoff (prerun) form: Add, Update, Delete, and Reorder kickoff fields.
 
 #### 💬 Comment
 
