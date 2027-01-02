@@ -4520,7 +4520,8 @@ export class Tallyfy implements INodeType {
 										itemIndex: i,
 										description:
 											'The value is empty, so nothing was sent and the stored answer stays. With Clear The Answer on, this step clears the stored answer for every item, also where the value is filled in.' +
-											" To clear it for some items only, give the switch an expression, such as {{ String($json.note ?? '').trim() === '' }}." +
+											" To clear it for some items only, give the switch an expression, such as {{ ($json.note) === null || String($json.note).trim() === '' }}." +
+											' Put the whole expression of your own value in place of $json.note, both times. An item whose value is undefined, because the field is missing, is not cleared and stops with this error.' +
 											(fieldType === 'table'
 												? ' To clear a table, Value (JSON) also needs one entry for each of its columns. The switch alone does not clear it.'
 												: ''),
