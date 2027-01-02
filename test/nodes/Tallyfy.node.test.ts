@@ -1,5 +1,5 @@
-import type { INodeExecutionData } from 'n8n-workflow';
-import { NodeApiError, NodeOperationError } from 'n8n-workflow';
+import type { INode, INodeExecutionData, INodeParameters } from 'n8n-workflow';
+import { NodeApiError, NodeHelpers, NodeOperationError, Workflow } from 'n8n-workflow';
 import { Tallyfy, seatPoolExhaustedMessage } from '../../nodes/Tallyfy/Tallyfy.node';
 import { createContextMock, requestAt, credentialAt } from '../helpers/mocks';
 
@@ -790,6 +790,18 @@ describe('Tallyfy node - request building', () => {
 				owners: { users: ['u1', 'u2'], guests: [], groups: [] },
 			});
 		});
+
+		// The API takes an `owners` of three empty lists as "no people" and removes everyone from
+		// the task. It keeps what is left out.
+		it('leaves owners out when no assignee is filled in, so the task keeps its people', async () => {
+			const { httpMock } = await run({
+				resource: 'task',
+				operation: 'updateProperties',
+				taskId: 'T1',
+				updateFields: { title: 'Renamed', deadline: '2026-02-01', assignUsers: '' },
+			});
+			expect(requestAt(httpMock, 0).body).toEqual({ title: 'Renamed', deadline: '2026-02-01' });
+		});
 	});
 
 	describe('ID Finder: Find Task', () => {
@@ -1041,6 +1053,206 @@ describe('Tallyfy node - request building', () => {
 			});
 			expect((requestAt(httpMock, 0).body as Record<string, unknown>).form_value).toEqual({
 				users: ['12'],
+			});
+		});
+
+		describe('an empty value and Clear The Answer (#83)', () => {
+			/** One filled-in value for each Field Type, and what goes to Tallyfy for it. */
+			const filled: Record<string, [Record<string, unknown>, unknown]> = {
+				text: [{ fieldValue: 'Hello' }, 'Hello'],
+				textarea: [{ fieldValue: 'Two\nlines' }, 'Two\nlines'],
+				email: [{ fieldValue: 'guest@example.com' }, 'guest@example.com'],
+				date: [{ fieldValue: '2027-01-04' }, '2027-01-04'],
+				radio: [{ fieldValue: 'Option B' }, 'Option B'],
+				dropdown: [{ dropdownOptionId: '2', dropdownOptionText: 'Option B' }, { id: 2, text: 'Option B' }],
+				multiselect: [
+					{ fieldValueJson: '[{"id":1,"text":"A","value":null}]' },
+					[{ id: 1, text: 'A', value: null }],
+				],
+				table: [{ fieldValueJson: '[["a1",""],["",""]]' }, [['a1', ''], ['', '']]],
+				file: [{ fieldValueJson: '[{"url":"https://example.com/a.pdf"}]' }, [{ url: 'https://example.com/a.pdf' }]],
+				assignees_form: [{ assigneesUsers: '12', assigneesGuests: '', assigneesGroups: '' }, { users: ['12'] }],
+			};
+			const fieldTypes = Object.keys(filled);
+
+			/** The inputs of each Field Type, as the error names them, and values with nothing in them. */
+			const scalar = ['', '  ', null, undefined, NaN].map((fieldValue) => ({ fieldValue }));
+			const empty: Record<string, [string, Array<Record<string, unknown>>]> = {
+				text: ['Field Value', scalar],
+				textarea: ['Field Value', scalar],
+				email: ['Field Value', scalar],
+				date: ['Field Value', [...scalar, { fieldValue: new Date('no date') }]],
+				radio: ['Field Value', scalar],
+				dropdown: [
+					'Option ID and Option Text',
+					['', ' ', null, undefined].map((option) => ({ dropdownOptionId: option, dropdownOptionText: option })),
+				],
+				multiselect: [
+					'Value (JSON)',
+					[{}, ...['', '[]', '{}', '[{}]', '[""]', 'null', []].map((fieldValueJson) => ({ fieldValueJson }))],
+				],
+				table: [
+					'Value (JSON)',
+					['[]', '["",""]', '[["",""],["",""]]', '[{"id":1,"label":"A","value":["",""]}]'].map(
+						(fieldValueJson) => ({ fieldValueJson }),
+					),
+				],
+				file: ['Value (JSON)', ['[]', '{}', null].map((fieldValueJson) => ({ fieldValueJson }))],
+				assignees_form: [
+					'Assignee Users, Assignee Guests or Assignee Groups',
+					['', ' , '].map((ids) => ({ assigneesUsers: ids, assigneesGuests: ids, assigneesGroups: ids })),
+				],
+			};
+
+			it('covers every Field Type that the node offers', () => {
+				const offered = new Tallyfy().description.properties.find(({ name }) => name === 'fieldType');
+				const values = (offered?.options ?? []).map((option) => (option as { value: string }).value);
+				expect(values.length).toBeGreaterThan(0);
+				expect([...fieldTypes].sort()).toEqual([...values].sort());
+				expect(Object.keys(empty).sort()).toEqual([...values].sort());
+			});
+
+			it.each(fieldTypes)('%s: an empty value stops the step and sends nothing', async (fieldType) => {
+				const [inputs, values] = empty[fieldType];
+				for (const value of values) {
+					const { ctx, httpMock } = createContextMock({ params: { ...base, fieldType, ...value } });
+					await expect(new Tallyfy().execute.call(ctx)).rejects.toThrow(
+						`Fill in ${inputs}, or turn on Clear The Answer.`,
+					);
+					expect(httpMock).not.toHaveBeenCalled();
+				}
+			});
+
+			/** The description of the error for an empty value. */
+			const describeEmpty = async (fieldType: string): Promise<string> => {
+				const { ctx } = createContextMock({ params: { ...base, fieldType, ...empty[fieldType][1][0] } });
+				const error = await new Tallyfy().execute.call(ctx).catch((e) => e);
+				expect(error).toBeInstanceOf(NodeOperationError);
+				return error.description;
+			};
+
+			it.each(fieldTypes)('%s: the error says what the switch does to the other items', async (fieldType) => {
+				const description = await describeEmpty(fieldType);
+				expect(description).toContain('clears the stored answer for every item');
+				expect(description).toContain('Put the whole expression of your own value in place of $json.note, both times.');
+				expect(description).toContain('An item whose value is undefined, because the field is missing, is not cleared and stops with this error.');
+				const forTable = 'Value (JSON) also needs one entry for each of its columns. The switch alone does not clear it.';
+				expect(description.includes(forTable)).toBe(fieldType === 'table');
+			});
+
+			it.each([
+				['$json.note', { note: '' }, true],
+				['$json.note', { note: '  ' }, true],
+				['$json.note', { note: null }, true],
+				['$json.note', { note: [] }, true],
+				// A wrong name looks the same as a missing field, and it must not clear every item.
+				['$json.note', { comment: 'Hello' }, false],
+				['$json.note', { note: 'Hello' }, false],
+				['$json.note', { note: '0' }, false],
+				['$json.note', { note: 0 }, false],
+				// A value of two fields is empty only when both are.
+				['$json.street + $json.city', { street: '', city: '' }, true],
+				['$json.street + $json.city', { street: '', city: 'Berlin' }, false],
+				// Without the brackets in the example this gives the text "true", which turns the switch on.
+				['$json.first || $json.second', { first: 'true' }, false],
+			])('the example in the error, for the value %s, read by n8n for %j, gives %p', async (own, json, clears) => {
+				const [example] = (await describeEmpty('text')).match(/\{\{.*\}\}/) ?? [];
+				expect(example).toBeDefined();
+				const nodeType = new Tallyfy();
+				const workflow = new Workflow({
+					nodes: [NODE as INode],
+					connections: {},
+					active: false,
+					nodeTypes: {
+						getByName: () => nodeType,
+						getByNameAndVersion: () => nodeType,
+						getKnownTypes: () => ({}),
+					},
+				});
+				const value = workflow.expression.getParameterValue(
+					`=${example?.split('$json.note').join(own)}`, null, 0, 0, NODE.name, [{ json }], 'manual', {},
+				);
+				expect(value).toBe(clears);
+			});
+
+			it.each(fieldTypes)('%s: the switch clears the answer, whatever the value is', async (fieldType) => {
+				// A table is refused without one entry for each of its columns.
+				const cleared = { multiselect: [], file: [], table: [[], []] }[fieldType] ?? null;
+				const { httpMock } = await run({ ...base, fieldType, clearAnswer: true, ...filled[fieldType][0] });
+				expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: cleared });
+			});
+
+			it.each(fieldTypes)('%s: a value that is not empty goes out as it is', async (fieldType) => {
+				const [value, sent] = filled[fieldType];
+				for (const clearAnswer of [{}, { clearAnswer: false }, { clearAnswer: 'false' }]) {
+					const { httpMock } = await run({ ...base, fieldType, ...clearAnswer, ...value });
+					expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: sent });
+				}
+			});
+
+			it.each([0, '0', false, new Date('2027-01-04T00:00:00Z')])('takes %p for a value', async (fieldValue) => {
+				const { httpMock } = await run({ ...base, fieldValue });
+				expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: fieldValue });
+			});
+
+			it('takes a number from an expression for Option ID', async () => {
+				const params = { ...base, fieldType: 'dropdown', dropdownOptionId: 2, dropdownOptionText: 'Option B' };
+				const { httpMock } = await run(params);
+				expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: { id: 2, text: 'Option B' } });
+			});
+
+			it('takes a table column that holds its cells as its value', async () => {
+				const columns = [{ id: 1, label: 'A', value: ['', 'a2'] }, { id: 2, label: 'B', value: ['', ''] }];
+				const { httpMock } = await run({ ...base, fieldType: 'table', fieldValueJson: columns });
+				expect(requestAt(httpMock, 0).body).toEqual({ id: 'CV1', form_value: columns });
+			});
+
+			it('clears without the inputs that n8n hides, and as a guest', async () => {
+				const { httpMock } = await run({
+					...base,
+					asGuest: true,
+					guestCode: 'gc7Hq2Lm9Xa4',
+					fieldType: 'dropdown',
+					clearAnswer: 'true',
+				});
+				const opts = requestAt(httpMock, 0);
+				expect(opts.url).toBe(`${BASE}/organizations/${ORG}/guests/gc7Hq2Lm9Xa4/form-field/value`);
+				expect(opts.body).toEqual({ id: 'CV1', form_value: null });
+			});
+
+			it('n8n asks for a value only while the switch is off', () => {
+				const { description } = new Tallyfy();
+				/** What n8n makes of a saved step: its parameters, and the inputs it calls required and empty. */
+				const load = (saved: Record<string, unknown>) => {
+					const node = { ...NODE, parameters: { ...base, ...saved } } as INode;
+					node.parameters = NodeHelpers.getNodeParameters(
+						description.properties,
+						node.parameters,
+						true,
+						false,
+						node,
+						description,
+					) as INodeParameters;
+					const issues = NodeHelpers.getNodeParametersIssues(description.properties, node, description);
+					return { parameters: node.parameters, missing: Object.keys(issues?.parameters ?? {}) };
+				};
+				// A step that was saved before the switch existed keeps its value.
+				expect(load({ fieldType: 'text', fieldValue: 'Hello' })).toMatchObject({
+					parameters: { clearAnswer: false, fieldValue: 'Hello' },
+					missing: [],
+				});
+				expect(load({ fieldType: 'text' }).missing).toEqual(['fieldValue']);
+				expect(load({ fieldType: 'dropdown' }).missing).toEqual(['dropdownOptionId', 'dropdownOptionText']);
+				for (const fieldType of fieldTypes) {
+					const { parameters, missing } = load({ fieldType, clearAnswer: true, ...filled[fieldType][0] });
+					expect(missing).toEqual([]);
+					// Only a table still needs its value, for the number of its columns.
+					const shown = Object.keys(filled[fieldType][0]).filter((name) => name in parameters);
+					expect(shown).toEqual(fieldType === 'table' ? ['fieldValueJson'] : []);
+				}
+				// An expression decides for each item, so n8n keeps the value beside it.
+				const perItem = { clearAnswer: "={{ $json.note === '' }}", fieldValue: '={{ $json.note }}' };
+				expect(load({ fieldType: 'text', ...perItem })).toMatchObject({ parameters: perItem, missing: [] });
 			});
 		});
 

@@ -114,6 +114,21 @@ export function toScheduleTime(value: unknown): string | undefined {
 }
 
 /**
+ * The people named in the Assign fields of a task update, as the API takes them, or undefined when
+ * nobody is named. Leave `owners` out of the request then. The API takes three empty lists as
+ * "no people" and removes everyone from the task.
+ */
+function namedOwners(fields: IDataObject): IDataObject | undefined {
+	const list = (value: unknown) => (value ? (value as string).split(',').map((one) => one.trim()) : []);
+	if (!fields.assignUsers && !fields.assignGuests && !fields.assignGroups) return undefined;
+	return {
+		users: list(fields.assignUsers),
+		guests: list(fields.assignGuests),
+		groups: list(fields.assignGroups),
+	};
+}
+
+/**
  * Put weekdays on a schedule so either API reads them: the list in `days_of_week`
  * (api-v2#8974) and the earliest day in `day_of_week` (api-v2 production, which stores one).
  * Each API ignores the key it does not know.
@@ -1371,21 +1386,21 @@ export class Tallyfy implements INodeType {
 						name: 'assignGroups',
 						type: 'string',
 						default: '',
-						description: 'Comma-separated list of group IDs to assign',
+						description: 'Comma-separated list of group IDs. The people you name here replace everyone on the task. Leave the three Assign fields empty to keep them.',
 					},
 					{
 						displayName: 'Assign Guests',
 						name: 'assignGuests',
 						type: 'string',
 						default: '',
-						description: 'Comma-separated list of guest emails to assign',
+						description: 'Comma-separated list of guest emails. The people you name here replace everyone on the task. Leave the three Assign fields empty to keep them.',
 					},
 					{
 						displayName: 'Assign Users',
 						name: 'assignUsers',
 						type: 'string',
 						default: '',
-						description: 'Comma-separated list of user IDs to assign',
+						description: 'Comma-separated list of user IDs. The people you name here replace everyone on the task. Leave the three Assign fields empty to keep them.',
 					},
 					{
 						displayName: 'Max Assignable',
@@ -1612,7 +1627,20 @@ export class Tallyfy implements INodeType {
 						operation: ['updateValue'],
 					},
 				},
-				description: 'The field_type of the field being set. The API validates form_value against it and rejects the wrong shape, so it must match the field as defined on the step or kickoff form. Get Fields reports each field\'s field_type and options.',
+				description: 'The field_type of the field being set. The API validates form_value against it and rejects the wrong shape, so it must match the field as defined on the step or kickoff form. To clear the stored answer, turn on Clear The Answer. Get Fields reports each field\'s field_type and options.',
+			},
+			{
+				displayName: 'Clear The Answer',
+				name: 'clearAnswer',
+				type: 'boolean',
+				default: false,
+				displayOptions: {
+					show: {
+						resource: ['formField'],
+						operation: ['updateValue'],
+					},
+				},
+				description: 'Whether to clear the stored answer instead of setting a value. While this is off, an empty value stops the step with an error and the stored answer stays. To clear the answer for some items only, use an expression that gives true for those.',
 			},
 			{
 				displayName: 'Field Value',
@@ -1625,6 +1653,9 @@ export class Tallyfy implements INodeType {
 						resource: ['formField'],
 						operation: ['updateValue'],
 						fieldType: ['text', 'textarea', 'email', 'date', 'radio'],
+					},
+					hide: {
+						clearAnswer: [true],
 					},
 				},
 				description: 'The value to set. For Radio Buttons this is the chosen option\'s text exactly as defined on the field: radio takes bare text, unlike Dropdown which takes an ID and text pair.',
@@ -1641,6 +1672,9 @@ export class Tallyfy implements INodeType {
 						operation: ['updateValue'],
 						fieldType: ['dropdown'],
 					},
+					hide: {
+						clearAnswer: [true],
+					},
 				},
 				description: 'The ID of the chosen option, taken from the field\'s options list. A whole-number ID is sent as a number so the stored value keeps the option\'s own type.',
 			},
@@ -1656,6 +1690,9 @@ export class Tallyfy implements INodeType {
 						operation: ['updateValue'],
 						fieldType: ['dropdown'],
 					},
+					hide: {
+						clearAnswer: [true],
+					},
 				},
 				description: 'The text of the chosen option. It must match the option definition exactly, or the API rejects the call with "Invalid dropdown choice selected".',
 			},
@@ -1669,10 +1706,28 @@ export class Tallyfy implements INodeType {
 					show: {
 						resource: ['formField'],
 						operation: ['updateValue'],
-						fieldType: ['multiselect', 'table', 'file'],
+						fieldType: ['multiselect', 'file'],
+					},
+					hide: {
+						clearAnswer: [true],
 					},
 				},
-				description: 'Multi-Select: an array of chosen options, each carrying the option ID and the option text exactly as defined on the field, plus a selected flag set true per item when the field requires every choice to be checked. Table: an array of rows whose length equals the field\'s column count. File: the file payload object.',
+				description: 'Multi-Select: an array of chosen options, each carrying the option ID and the option text exactly as defined on the field, plus a selected flag set true per item when the field requires every choice to be checked. File: the file payload object.',
+			},
+			{
+				displayName: 'Value (JSON)',
+				name: 'fieldValueJson',
+				type: 'json',
+				default: '[]',
+				required: true,
+				displayOptions: {
+					show: {
+						resource: ['formField'],
+						operation: ['updateValue'],
+						fieldType: ['table'],
+					},
+				},
+				description: 'An array with one entry for each column of the table. Each entry is the list of the cells in that column. Clear The Answer needs the entries too, and empties them all.',
 			},
 			{
 				displayName: 'Assignee Users',
@@ -1685,8 +1740,11 @@ export class Tallyfy implements INodeType {
 						operation: ['updateValue'],
 						fieldType: ['assignees_form'],
 					},
+					hide: {
+						clearAnswer: [true],
+					},
 				},
-				description: 'Comma-separated member IDs',
+				description: 'Comma-separated member IDs. The three Assignee fields together replace the stored answer, so name everyone who should be in it.',
 			},
 			{
 				displayName: 'Assignee Guests',
@@ -1699,8 +1757,11 @@ export class Tallyfy implements INodeType {
 						operation: ['updateValue'],
 						fieldType: ['assignees_form'],
 					},
+					hide: {
+						clearAnswer: [true],
+					},
 				},
-				description: 'Comma-separated guest emails',
+				description: 'Comma-separated guest emails. The three Assignee fields together replace the stored answer, so name everyone who should be in it.',
 			},
 			{
 				displayName: 'Assignee Groups',
@@ -1713,8 +1774,11 @@ export class Tallyfy implements INodeType {
 						operation: ['updateValue'],
 						fieldType: ['assignees_form'],
 					},
+					hide: {
+						clearAnswer: [true],
+					},
 				},
-				description: 'Comma-separated group IDs',
+				description: 'Comma-separated group IDs. The three Assignee fields together replace the stored answer, so name everyone who should be in it.',
 			},
 			{
 				displayName: 'As Guest',
@@ -3772,6 +3836,13 @@ export class Tallyfy implements INodeType {
 			return (value as IDataObject | IDataObject[]) ?? [];
 		};
 
+		// True for blank text, null, and a list or object with nothing but such entries.
+		const isEmptyValue = (value: unknown): boolean => {
+			if (typeof value === 'string') return !value.trim();
+			if (value === null || typeof value !== 'object') return value === null;
+			return Object.values(value).every(isEmptyValue);
+		};
+
 		// Comma-separated node input -> trimmed list, matching the assignee inputs elsewhere.
 		const splitList = (value: string): string[] =>
 			value.split(',').map(entry => entry.trim()).filter(Boolean);
@@ -4217,25 +4288,13 @@ export class Tallyfy implements INodeType {
 						body.title = updateFields.title || this.getNodeParameter('title', i) as string;
 						body.deadline = updateFields.deadline || this.getNodeParameter('deadline', i) as string;
 						
-						// Handle assignee updates - owners is required
-						body.owners = { users: [], guests: [], groups: [] };
-						
-						if (updateFields.assignUsers) {
-							(body.owners as IDataObject).users = (updateFields.assignUsers as string).split(',').map(id => id.trim());
-							delete updateFields.assignUsers;
-						}
-						if (updateFields.assignGuests) {
-							(body.owners as IDataObject).guests = (updateFields.assignGuests as string).split(',').map(email => email.trim());
-							delete updateFields.assignGuests;
-						}
-						if (updateFields.assignGroups) {
-							(body.owners as IDataObject).groups = (updateFields.assignGroups as string).split(',').map(id => id.trim());
-							delete updateFields.assignGroups;
-						}
+						const owners = namedOwners(updateFields);
+						if (owners) body.owners = owners;
 						
 						// Remove the fields we've already handled
-						delete updateFields.title;
-						delete updateFields.deadline;
+						for (const handled of ['title', 'deadline', 'assignUsers', 'assignGuests', 'assignGroups']) {
+							delete updateFields[handled];
+						}
 						
 						Object.assign(body, updateFields);
 					}
@@ -4345,13 +4404,8 @@ export class Tallyfy implements INodeType {
 						if (f.max_assignable !== undefined && f.max_assignable !== '') body.max_assignable = f.max_assignable;
 						if (f.taskdata) body.taskdata = asObject(f.taskdata);
 
-						if (f.assignUsers || f.assignGuests || f.assignGroups) {
-							const owners: IDataObject = { users: [], guests: [], groups: [] };
-							if (f.assignUsers) (owners.users as string[]) = (f.assignUsers as string).split(',').map(id => id.trim());
-							if (f.assignGuests) (owners.guests as string[]) = (f.assignGuests as string).split(',').map(email => email.trim());
-							if (f.assignGroups) (owners.groups as string[]) = (f.assignGroups as string).split(',').map(id => id.trim());
-							body.owners = owners;
-						}
+						const owners = namedOwners(f);
+						if (owners) body.owners = owners;
 					}
 				}
 
@@ -4419,9 +4473,22 @@ export class Tallyfy implements INodeType {
 						
 						body.id = formFieldId;
 						
-						if (fieldType === 'dropdown') {
+						// An expression can give the text "false", which is not on.
+						const clearAnswer = String(this.getNodeParameter('clearAnswer', i, false)) === 'true';
+						let valueInputs = 'Field Value';
+						if (clearAnswer) {
+							// The shapes of a cleared field in Tallyfy: an empty list for a table column, an empty
+							// list for a Multi-Select or a File, and null for the rest.
+							if (fieldType === 'table') {
+								const columns = asJsonValue(this.getNodeParameter('fieldValueJson', i, '[]'));
+								body.form_value = Array.isArray(columns) ? columns.map(() => []) : [];
+							} else {
+								body.form_value = fieldType === 'multiselect' || fieldType === 'file' ? [] : null;
+							}
+						} else if (fieldType === 'dropdown') {
+							valueInputs = 'Option ID and Option Text';
 							// Both keys are required and the text must equal the option definition's text.
-							const optionId = (this.getNodeParameter('dropdownOptionId', i, '') as string).trim();
+							const optionId = String(this.getNodeParameter('dropdownOptionId', i, '') ?? '').trim();
 							body.form_value = {
 								// Options written through this node are numbered ({ id: index + 1 }), so send a
 								// whole-number id back as a number and leave any other id as the string given.
@@ -4429,9 +4496,11 @@ export class Tallyfy implements INodeType {
 								text: this.getNodeParameter('dropdownOptionText', i, '') as string,
 							};
 						} else if (fieldType === 'multiselect' || fieldType === 'table' || fieldType === 'file') {
+							valueInputs = 'Value (JSON)';
 							// multiselect: [{id, text}, ...]; table: one entry per column; file: payload object.
 							body.form_value = asJsonValue(this.getNodeParameter('fieldValueJson', i, '[]'));
 						} else if (fieldType === 'assignees_form') {
+							valueInputs = 'Assignee Users, Assignee Guests or Assignee Groups';
 							// {users: [member ids], guests: [emails], groups: [group ids]}. Ids stay strings:
 							// the org_group rule requires strings and org_user accepts numeric strings.
 							const assignees: IDataObject = {};
@@ -4445,6 +4514,34 @@ export class Tallyfy implements INodeType {
 						} else {
 							// text / textarea / email / date / radio all take a bare scalar.
 							body.form_value = this.getNodeParameter('fieldValue', i, '') as string;
+						}
+
+						// Tallyfy takes an empty value as a cleared answer. n8n itself stops only a step whose Field
+						// Value, Option ID or Option Text is left empty, not an empty list or an expression that
+						// gives nothing.
+						if (!clearAnswer) {
+							// The value as the JSON that goes out, where an invalid number or date is null.
+							let value = JSON.parse(JSON.stringify(body.form_value ?? null));
+							if (fieldType === 'table' && Array.isArray(value)) {
+								// A column is the list of its cells, or an object with that list as its value.
+								value = value.map((column) => (column?.value === undefined ? column : column.value));
+							}
+							if (isEmptyValue(value)) {
+								throw new NodeOperationError(
+									this.getNode(),
+									`Fill in ${valueInputs}, or turn on Clear The Answer.`,
+									{
+										itemIndex: i,
+										description:
+											'The value is empty, so nothing was sent and the stored answer stays. With Clear The Answer on, this step clears the stored answer for every item, also where the value is filled in.' +
+											" To clear it for some items only, give the switch an expression, such as {{ ($json.note) === null || String($json.note).trim() === '' }}." +
+											' Put the whole expression of your own value in place of $json.note, both times. An item whose value is undefined, because the field is missing, is not cleared and stops with this error.' +
+											(fieldType === 'table'
+												? ' To clear a table, Value (JSON) also needs one entry for each of its columns. The switch alone does not clear it.'
+												: ''),
+									},
+								);
+							}
 						}
 					}
 
