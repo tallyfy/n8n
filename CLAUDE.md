@@ -366,6 +366,9 @@ Job resource, counted from the operation lists in `nodes/Tallyfy/Tallyfy.node.ts
   Reading of 2026-11-19 (#68, #69): npm's latest is `n8n-nodes-tallyfy@1.4.2`, published 2026-11-19T16:58Z
   by release run 44571758608 from tag `v1.4.2` (`9e73148c`), with both attestations. Its
   `dist/icons/tallyfy.svg` is the Tallyfy icon tile from #67 (sha256 `a863167a7cec4f6a...`).
+  Reading of 2027-01-02 (#82): npm's latest is `n8n-nodes-tallyfy@1.4.3`, published 2027-01-02T12:14Z by
+  release run 53295562101 from tag `v1.4.3` (`e79f1708`), with both attestations. That tag stands on the branch
+  `release/1.4`, not on `main`, because `main` already had the changes of #74 and #76.
 - **macOS install gotcha**: n8n-workflow 2.x pulls `isolated-vm` (native C++ addon, needs Node >=22 headers to compile; fine on Linux CI). **Check `xcode-select -p` BEFORE exporting anything.** On a Mac whose CommandLineTools lack `usr/include/c++/v1` (broken CLT), `npm install` fails with `'memory' file not found`, and the fix is `export CPLUS_INCLUDE_PATH=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1`, plus making sure Apple's `/usr/bin/libtool` (not Homebrew GNU libtool) wins in PATH or the `-static` archive step fails. ⚠️ **Where `xcode-select -p` points at Xcode rather than CommandLineTools, that export MIXES TWO SDKs and `npm ci` fails with `unknown type name 'uint64_t'` — a different error that reads like a worse version of the one you were fixing.** Measured on ak-imac 2026-08-21: clean environment, no workaround, `npm ci` exits 0. So the workaround is conditional, not a default.
 
 ## CI runners and pull requests (dated 2026-10-06)
