@@ -92,10 +92,14 @@ These go on, and they can get other items. Check the steps behind them:
 - **`meta.pagination.links.next` is gone** from a list with a Limit, and `links` is empty. A workflow that
   read the address of the next page there gets only the first page. Use Return All. An item has the
   fields that it had.
-- **Get User Tasks, Get My Tasks and the triggers in Polling mode** differ in some cases, see below. The
-  update itself starts no workflow. If you want a higher Limit for New Process Launched, Task Completed or
-  Task Assigned To Me, set it after the first poll with the new version. Otherwise older items can start
-  the workflow.
+- **Get User Tasks, Get My Tasks and the triggers in Polling mode** differ in some cases, see below. If
+  you come from 1.4.1 or newer, the update itself starts no workflow. If you want a higher Limit for New
+  Process Launched, Task Completed or Task Assigned To Me, set it after the first poll with the new
+  version. Otherwise older items can start the workflow.
+- **Task Completed and Task Assigned To Me in Polling mode, if you come from 1.4.0 or older.** The first
+  poll can start the workflow for older tasks, up to the Limit, because those versions looked at other
+  tasks. To avoid it, switch the workflow off before you update. After the update, rename the trigger and
+  switch the workflow on again.
 
 ### Fixed
 - **The Status filter works on blueprints, processes and tasks.** Some values, such as Completed on
