@@ -54,8 +54,9 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
 ### Before you update
 
 Some workflows stop with an error after this update, and some get other items than before. Look for
-yours in the two lists. If you come from 1.4.2 or older, read the entries of 1.4.3 as well. Task > Update
-Properties and Form Field > Update Value changed there.
+yours in the two lists. Get Many on folders and on scheduled jobs works as before. If you come from 1.4.2
+or older, read the entries of 1.4.3 as well. Task > Update Properties and Form Field > Update Value
+changed there.
 
 These stop with an error, so change them first:
 
