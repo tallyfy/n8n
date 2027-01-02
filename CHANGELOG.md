@@ -64,11 +64,15 @@ its own notes, and an empty `[Unreleased]` never blocks one. Both are covered by
   the step stops and says what to fill in. To clear the answer on purpose, turn on Clear The Answer, see
   below. (#80)
 - **Form Field > Update Value clears an answer only when its new switch, Clear The Answer, is on.** An
-  expression that gave nothing, or a Value (JSON) that was left at `[]`, could clear the stored answer without
-  an error. Now an empty value stops the step for every Field Type, and the error says what to fill in.
-  **A workflow that clears an answer with an empty value has to turn the switch on.** To clear the answer
-  for some items only, give the switch an expression such as `{{ $json.note === '' }}`. To clear a table,
-  Value (JSON) still needs one entry for each of its columns. (#83)
+  expression that gave nothing, or the Value (JSON) of a Multi-Select or a File that was left at `[]`, could
+  clear the stored answer without an error. Now an empty value stops the step for every Field Type, and the
+  error says what to fill in. **A workflow that clears an answer with an empty value has to turn the switch
+  on.** It then clears the answer for every item. To clear it for some items only, give the switch an
+  expression such as `{{ ($json.note) === null || String($json.note).trim() === '' }}`, with the whole
+  expression of your own value in place of `$json.note`, both times. An item whose value is undefined,
+  because the field is missing, is not cleared and stops the step. To clear a table, Value (JSON) still
+  needs one entry for each of its columns. Option ID also takes a number from an expression now, which
+  stopped the step before. (#83)
 
 ## [1.4.2] - 2026-11-19
 
