@@ -1627,7 +1627,7 @@ export class Tallyfy implements INodeType {
 						operation: ['updateValue'],
 					},
 				},
-				description: 'The field_type of the field being set. The API validates form_value against it and rejects the wrong shape, so it must match the field as defined on the step or kickoff form. Get Fields reports each field\'s field_type and options.',
+				description: 'The field_type of the field being set. The API validates form_value against it and rejects the wrong shape, so it must match the field as defined on the step or kickoff form. To clear an Assignees answer, choose Multi-Select instead and leave the value at []. Get Fields reports each field\'s field_type and options.',
 			},
 			{
 				displayName: 'Field Value',
@@ -4439,8 +4439,8 @@ export class Tallyfy implements INodeType {
 							if (users) assignees.users = splitList(users);
 							if (guests) assignees.guests = splitList(guests);
 							if (groups) assignees.groups = splitList(groups);
-							// The API takes a value without people as an empty answer. The other types can't
-							// be left empty by mistake, because n8n requires their fields.
+							// The API takes a value without people as an empty answer. n8n stops a step whose
+							// Short Text, Radio Buttons or Dropdown value is empty, but it lets these through.
 							if (!Object.values(assignees).some((people) => (people as string[]).length)) {
 								throw new NodeOperationError(
 									this.getNode(),
@@ -4448,7 +4448,7 @@ export class Tallyfy implements INodeType {
 									{
 										itemIndex: i,
 										description:
-											'All three are empty, and that would clear the stored answer. To clear it on purpose, choose the Field Type Multi-Select and leave its value at [].',
+											'All three are empty. Tallyfy would clear the stored answer, or refuse the step if this is a required kick-off field. To clear an answer on purpose, choose the Field Type Multi-Select and leave its value at [].',
 									},
 								);
 							}
