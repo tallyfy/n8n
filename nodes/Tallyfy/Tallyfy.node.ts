@@ -1701,7 +1701,7 @@ export class Tallyfy implements INodeType {
 						fieldType: ['assignees_form'],
 					},
 				},
-				description: 'Comma-separated member IDs',
+				description: 'Comma-separated member IDs. The three Assignee fields together replace the stored answer, so name everyone who should be in it.',
 			},
 			{
 				displayName: 'Assignee Guests',
@@ -1715,7 +1715,7 @@ export class Tallyfy implements INodeType {
 						fieldType: ['assignees_form'],
 					},
 				},
-				description: 'Comma-separated guest emails',
+				description: 'Comma-separated guest emails. The three Assignee fields together replace the stored answer, so name everyone who should be in it.',
 			},
 			{
 				displayName: 'Assignee Groups',
@@ -1729,7 +1729,7 @@ export class Tallyfy implements INodeType {
 						fieldType: ['assignees_form'],
 					},
 				},
-				description: 'Comma-separated group IDs',
+				description: 'Comma-separated group IDs. The three Assignee fields together replace the stored answer, so name everyone who should be in it.',
 			},
 			{
 				displayName: 'As Guest',
@@ -4439,6 +4439,19 @@ export class Tallyfy implements INodeType {
 							if (users) assignees.users = splitList(users);
 							if (guests) assignees.guests = splitList(guests);
 							if (groups) assignees.groups = splitList(groups);
+							// The API takes a value without people as an empty answer. The other types can't
+							// be left empty by mistake, because n8n requires their fields.
+							if (!Object.values(assignees).some((people) => (people as string[]).length)) {
+								throw new NodeOperationError(
+									this.getNode(),
+									'Name at least one person or group in Assignee Users, Assignee Guests or Assignee Groups.',
+									{
+										itemIndex: i,
+										description:
+											'All three are empty, and that would clear the stored answer. To clear it on purpose, choose the Field Type Multi-Select and leave its value at [].',
+									},
+								);
+							}
 							body.form_value = assignees;
 						} else {
 							// text / textarea / email / date / radio all take a bare scalar.
